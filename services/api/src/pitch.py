@@ -12,11 +12,13 @@ Rules:
 - The final line is always the explicit opt-out.
 """
 
+import urllib.parse
 from typing import Any
 
 OPT_OUT_LINE = "If this is not relevant, tell me and I will not follow up."
 
 _PLACEHOLDER_NAMES = {"", "n/a", "na", "none", "unknown", "unknown business"}
+_PLACEHOLDER_PHONES = {"", "n/a", "na", "hidden", "none", "null", "unknown"}
 
 
 def _get_val(obj: Any, *keys: str, default: Any = None) -> Any:
@@ -148,4 +150,117 @@ def build_email(lead: Any, settings: Any = None) -> dict[str, str]:
     return {
         "subject": subject,
         "body": "\n\n".join(body_blocks),
+    }
+
+
+def normalize_whatsapp_phone(phone: str, region: str = "KE") -> str | None:
+    """Normalize a phone string to E.164 digits (without '+') for wa.me links.
+
+    Returns None for empty, placeholder, masked, or invalid numbers.
+    """
+    if not phone or not isinstance(phone, str):
+        return None
+
+    raw = phone.strip()
+    if raw.lower() in _PLACEHOLDER_PHONES:
+        return None
+
+    # Reject masked phones (e.g. /demo masked numbers with '*' or 'x')
+    if "*" in raw or "x" in raw.lower():
+        return None
+
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if len(digits) < 9:
+        return None
+
+    if raw.startswith("+"):
+        return digits if 9 <= len(digits) <= 15 else None
+
+    region_code = (region or "").strip().upper()
+    if region_code == "KE" and len(digits) == 10 and (digits.startswith("07") or digits.startswith("01")):
+        return f"254{digits[1:]}"
+
+    if region_code in ("US", "CA") and len(digits) == 10:
+        return f"1{digits}"
+
+    return digits if 10 <= len(digits) <= 15 else None
+
+
+def build_whatsapp_pitch(lead: Any, settings: Any = None) -> dict[str, str | None]:
+    """Build a deterministic, concise (<75 words) WhatsApp pitch and optional wa.me URL."""
+    raw_rank = _get_val(lead, "pitch_rank", "Pitch_Rank")
+    try:
+        rank = int(raw_rank) if raw_rank is not None else 5
+    except (ValueError, TypeError):
+        rank = 5
+
+    if rank not in (1, 2, 3, 4, 5):
+        rank = 5
+
+    business_name = str(_get_val(lead, "business_name", "Business Name", "name") or "").strip()
+    if business_name.lower() in _PLACEHOLDER_NAMES:
+        business_name = ""
+
+    website = str(_get_val(lead, "website", "Website") or "").strip()
+    domain = _extract_domain(website)
+
+    mobile_load_ms = _get_val(lead, "mobile_load_ms", "mobile_load_time", default=0) or 0
+    try:
+        mobile_load_ms = int(mobile_load_ms)
+    except (ValueError, TypeError):
+        mobile_load_ms = 0
+
+    if rank == 1 and mobile_load_ms <= 0:
+        rank = 5
+
+    greeting = f"Hi {business_name}," if business_name else "Hi,"
+
+    if rank == 1:
+        sec = mobile_load_ms / 1000.0
+        body = (
+            f"{greeting} I tested {domain or 'your website'} on mobile and it took {sec:.1f}s to load. "
+            "Most mobile visitors leave after 3s. Would faster mobile loading help you convert more inquiries?"
+        )
+    elif rank == 2:
+        body = (
+            f"{greeting} I noticed {domain or 'your website'} loads over HTTP without SSL, "
+            "so browsers flag it as Not Secure. Would you like help enabling HTTPS?"
+        )
+    elif rank == 3:
+        body = (
+            f"{greeting} I checked {domain or 'your website'} and noticed there is no chat widget "
+            "for visitors reaching out after hours. Would an automated assistant help you capture those inquiries?"
+        )
+    elif rank == 4:
+        body = (
+            f"{greeting} I found {business_name or 'your business'} in a local directory, "
+            "but didn't see a dedicated website. Are you looking to launch a site to capture more local search leads?"
+        )
+    else:  # rank == 5
+        body = (
+            f"{greeting} I reviewed {domain or 'your website'} and the technical setup looks solid. "
+            "Are you currently working on local search visibility to bring in more inbound inquiries?"
+        )
+
+    sender_name = str(_get_val(settings, "sender_name") or "").strip() if settings else ""
+    message = f"{body}\n— {sender_name}" if sender_name else body
+
+    phone = ""
+    for key in ("phone", "Phone", "contact", "Contact"):
+        candidate = str(_get_val(lead, key) or "").strip()
+        if candidate:
+            phone = candidate
+            break
+
+    region = str(_get_val(lead, "region", "Region") or "KE").strip() or "KE"
+    digits = normalize_whatsapp_phone(phone, region)
+    whatsapp_url = (
+        f"https://wa.me/{digits}?text={urllib.parse.quote(message)}"
+        if digits
+        else None
+    )
+
+    return {
+        "message": message,
+        "whatsapp_url": whatsapp_url,
     }

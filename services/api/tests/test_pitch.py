@@ -1,5 +1,7 @@
+import urllib.parse
+
 import pytest
-from pitch import build_email
+from pitch import build_email, build_whatsapp_pitch, normalize_whatsapp_phone
 
 
 @pytest.fixture
@@ -235,4 +237,105 @@ def test_get_leads_attaches_email_fields(authed_client, local_mode):
     assert found["email_body"].strip().endswith(
         "If this is not relevant, tell me and I will not follow up."
     )
+    assert "whatsapp_pitch" in found
+    assert "whatsapp_url" in found
+    assert "4.5s" in found["whatsapp_pitch"]
+    assert "Sarah Connor" in found["whatsapp_pitch"]
+
+
+@pytest.mark.parametrize(
+    ("phone", "region", "expected"),
+    [
+        ("0703 966 756", "KE", "254703966756"),
+        ("0112-345-678", "KE", "254112345678"),
+        ("+254 703 966 756", "KE", "254703966756"),
+        ("(512) 555-0142", "US", "15125550142"),
+        ("416-555-0199", "CA", "14165550199"),
+        ("+44 20 7946 0991", "GB", "442079460991"),
+        ("254703966756", "KE", "254703966756"),
+        ("512-***-0142", "US", None),
+        ("+254 7XX XXX 756", "KE", None),
+        ("512-555-xxxx", "US", None),
+        ("N/A", "KE", None),
+        ("Hidden", "US", None),
+        ("None", "US", None),
+        ("", "KE", None),
+        ("12345678", "KE", None),
+        ("123456789", "GB", None),
+    ],
+)
+def test_normalize_whatsapp_phone(phone, region, expected):
+    assert normalize_whatsapp_phone(phone, region) == expected
+
+
+def test_whatsapp_pitch_covers_all_five_ranks_and_under_75_words(sample_leads, sample_settings):
+    messages = set()
+    for rank in (1, 2, 3, 4, 5):
+        lead = {**sample_leads[rank], "phone": "0703 966 756", "region": "KE"}
+        res = build_whatsapp_pitch(lead, sample_settings)
+        msg = res["message"]
+        assert msg is not None
+        assert len(msg.split()) < 75
+        assert "{" not in msg and "}" not in msg
+        assert "Jane Operator" in msg
+        assert res["whatsapp_url"] == f"https://wa.me/254703966756?text={urllib.parse.quote(msg)}"
+        messages.add(msg)
+
+        # Without sender settings
+        res_no_sender = build_whatsapp_pitch(lead, None)
+        assert res_no_sender["message"] is not None
+        assert len(res_no_sender["message"].split()) < 75
+        assert "None" not in res_no_sender["message"]
+
+    assert len(messages) == 5
+
+
+def test_whatsapp_pitch_is_deterministic_and_uses_measured_facts(sample_leads, sample_settings):
+    lead1 = {**sample_leads[1], "phone": "512-555-0142", "region": "US"}
+    assert build_whatsapp_pitch(lead1, sample_settings) == build_whatsapp_pitch(lead1, sample_settings)
+    assert "4.2s" in (build_whatsapp_pitch(lead1, sample_settings)["message"] or "")
+    assert (build_whatsapp_pitch(lead1, sample_settings)["whatsapp_url"] or "").startswith(
+        "https://wa.me/15125550142?text="
+    )
+
+    msg2 = build_whatsapp_pitch(sample_leads[2], sample_settings)["message"] or ""
+    assert "http" in msg2.lower()
+
+    msg3 = build_whatsapp_pitch(sample_leads[3], sample_settings)["message"] or ""
+    assert "chat" in msg3.lower() or "hours" in msg3.lower()
+
+    msg4 = build_whatsapp_pitch(sample_leads[4], sample_settings)["message"] or ""
+    assert "directory" in msg4.lower() or "website" in msg4.lower()
+
+
+def test_whatsapp_pitch_rank_one_zero_ms_falls_back_to_rank_five(sample_settings):
+    lead = {
+        "business_name": "Ghost Site",
+        "website": "https://ghost.example",
+        "mobile_load_ms": 0,
+        "pitch_rank": 1,
+        "phone": "0703 966 756",
+        "region": "KE",
+    }
+    res1 = build_whatsapp_pitch(lead, sample_settings)
+    res5 = build_whatsapp_pitch({**lead, "pitch_rank": 5}, sample_settings)
+    assert res1 == res5
+    assert "took" not in (res1["message"] or "").lower()
+
+
+def test_whatsapp_pitch_placeholder_name_and_masked_phone(sample_settings):
+    lead = {
+        "business_name": "N/A",
+        "website": "https://noname.example",
+        "mobile_load_ms": 1200,
+        "pitch_rank": 3,
+        "phone": "512-***-0142",
+        "region": "US",
+    }
+    res = build_whatsapp_pitch(lead, sample_settings)
+    assert res["message"] is not None
+    assert "Hi N/A" not in res["message"]
+    assert res["message"].startswith("Hi,")
+    assert res["whatsapp_url"] is None
+
 

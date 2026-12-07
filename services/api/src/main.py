@@ -114,6 +114,7 @@ def _require_entitlement(db: Session, tenant_id: str) -> None:
 
 def _serialize_lead(lead: Lead, settings: dict | None = None) -> dict:
     email_data = pitch.build_email(lead, settings)
+    wa_data = pitch.build_whatsapp_pitch(lead, settings)
     return {
         "id": lead.id,
         "job_id": lead.job_id,
@@ -132,6 +133,8 @@ def _serialize_lead(lead: Lead, settings: dict | None = None) -> dict:
         "email_subject": email_data["subject"],
         "email_body": email_data["body"],
         "created_at": lead.created_at.isoformat() if lead.created_at else None,
+        "whatsapp_pitch": wa_data["message"],
+        "whatsapp_url": wa_data["whatsapp_url"],
     }
 
 
