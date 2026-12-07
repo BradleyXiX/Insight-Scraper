@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   SPEED_PITCH, RAG_PITCH, QUALIFIED_PITCH,
   getMobileLoadMs, getHasChatbot, getPitchHook, pitchTone, computeKpis, toCsv, toJson,
-  evidence,
+  evidence, normalizeWhatsappPhone, getWhatsappPitch, getWhatsappUrl,
 } from "./leads.ts";
 
 test("load of exactly 3000ms is not slow", () => {
@@ -128,6 +128,8 @@ test("csv includes the email columns in order", () => {
     "region",
     "query",
     "found_at",
+    "whatsapp_pitch",
+    "whatsapp_url",
   ]
     .map((h) => `"${h}"`)
     .join(",");
@@ -184,4 +186,120 @@ test("evidence lists the measured facts only", () => {
     has_chatbot_widget: false,
   };
   assert.equal(evidence(fastSecureNoChat), "1.8s mobile load · no chat widget");
+});
+
+test("normalizeWhatsappPhone handles KE, US/CA, international, and rejects masked/invalid", () => {
+  assert.equal(normalizeWhatsappPhone("0703 966 756", "KE"), "254703966756");
+  assert.equal(normalizeWhatsappPhone("0112-345-678", "KE"), "254112345678");
+  assert.equal(normalizeWhatsappPhone("+254 703 966 756", "KE"), "254703966756");
+  assert.equal(normalizeWhatsappPhone("(512) 555-0142", "US"), "15125550142");
+  assert.equal(normalizeWhatsappPhone("416-555-0199", "CA"), "14165550199");
+  assert.equal(normalizeWhatsappPhone("512-***-0142", "US"), null);
+  assert.equal(normalizeWhatsappPhone("+254 7XX XXX 756", "KE"), null);
+  assert.equal(normalizeWhatsappPhone("N/A", "KE"), null);
+  assert.equal(normalizeWhatsappPhone("Hidden", "US"), null);
+  assert.equal(normalizeWhatsappPhone("12345678", "KE"), null);
+});
+
+test("getWhatsappPitch prefers API value and builds deterministic <75-word fallbacks", () => {
+  assert.equal(
+    getWhatsappPitch({ whatsapp_pitch: "Custom API pitch" }),
+    "Custom API pitch",
+  );
+
+  const leadsByRank = [
+    { business_name: "Acme Spa", website: "https://acmespa.com", mobile_load_ms: 4200, pitch_rank: 1 },
+    { business_name: "Apex Clinic", website: "http://apexclinic.com", mobile_load_ms: 1200, pitch_rank: 2 },
+    { business_name: "Beacon Dental", website: "https://beacondental.com", mobile_load_ms: 1400, pitch_rank: 3 },
+    { business_name: "Cedar Law", website: "", mobile_load_ms: 0, pitch_rank: 4 },
+    { business_name: "Delta Auto", website: "https://deltaauto.com", mobile_load_ms: 900, pitch_rank: 5 },
+  ];
+
+  const pitches = new Set<string>();
+  for (const lead of leadsByRank) {
+    const pitch = getWhatsappPitch(lead);
+    assert.ok(pitch.split(/\s+/).length < 75);
+    pitches.add(pitch);
+  }
+  assert.equal(pitches.size, 5);
+
+  // Rank 1 with 0ms falls back to rank 5 without inventing load time
+  const zeroMsRank1 = getWhatsappPitch({
+    business_name: "Ghost Site",
+    website: "https://ghost.example",
+    mobile_load_ms: 0,
+    pitch_rank: 1,
+  });
+  const rank5 = getWhatsappPitch({
+    business_name: "Ghost Site",
+    website: "https://ghost.example",
+    mobile_load_ms: 0,
+    pitch_rank: 5,
+  });
+  assert.equal(zeroMsRank1, rank5);
+
+  // Placeholder business name does not appear in greeting
+  const placeholderPitch = getWhatsappPitch({
+    business_name: "N/A",
+    website: "https://noname.example",
+    pitch_rank: 3,
+  });
+  assert.ok(placeholderPitch.startsWith("Hi,"));
+});
+
+test("getWhatsappUrl builds wa.me links for valid numbers and returns null for masked/missing", () => {
+  const apiProvided = getWhatsappUrl({
+    whatsapp_url: "https://wa.me/254703966756?text=Hello",
+    phone: "Hidden",
+  });
+  assert.equal(apiProvided, "https://wa.me/254703966756?text=Hello");
+
+  const keLead = {
+    business_name: "Nairobi Clinic",
+    website: "https://nairobiclinic.co.ke",
+    mobile_load_ms: 4200,
+    pitch_rank: 1,
+    phone: "0703 966 756",
+    region: "KE",
+  };
+  const keUrl = getWhatsappUrl(keLead);
+  assert.ok(keUrl?.startsWith("https://wa.me/254703966756?text="));
+
+  const usLead = {
+    business_name: "Austin Spa",
+    website: "https://austinspa.com",
+    mobile_load_ms: 4200,
+    pitch_rank: 1,
+    phone: "512-555-0142",
+    region: "US",
+  };
+  const usUrl = getWhatsappUrl(usLead);
+  assert.ok(usUrl?.startsWith("https://wa.me/15125550142?text="));
+
+  const maskedDemoLead = {
+    business_name: "Masked Demo Biz",
+    phone: "+254 7** *** 756",
+    region: "KE",
+    pitch_rank: 3,
+  };
+  assert.equal(getWhatsappUrl(maskedDemoLead), null);
+});
+
+test("csv appends properly escaped whatsapp_pitch and whatsapp_url columns", () => {
+  const csv = toCsv(
+    [
+      {
+        business_name: "Nairobi Dental",
+        phone: "0703 966 756",
+        region: "KE",
+        website: "https://nairobidental.co.ke",
+        mobile_load_ms: 4500,
+        pitch_rank: 1,
+        whatsapp_pitch: 'Hi "Nairobi Dental",\nYour site took 4.5s.',
+      },
+    ],
+    { region: "KE", query: "dentists" },
+  );
+  assert.ok(csv.includes('"Hi ""Nairobi Dental"",\nYour site took 4.5s."'));
+  assert.ok(csv.includes('"https://wa.me/254703966756?text='));
 });
