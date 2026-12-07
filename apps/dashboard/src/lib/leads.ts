@@ -36,6 +36,10 @@ export interface LeadItem {
   email_body?: string;
   "Email_Body"?: string;
   emailBody?: string;
+  whatsapp_pitch?: string;
+  whatsappPitch?: string;
+  whatsapp_url?: string | null;
+  whatsappUrl?: string | null;
   evidence?: string;
   query?: string;
   search_query?: string;
@@ -173,6 +177,113 @@ export function getEmailBody(lead: LeadItem): string {
   return lead.email_body || lead["Email_Body"] || lead.emailBody || "";
 }
 
+const PLACEHOLDER_NAMES = new Set(["", "n/a", "na", "none", "unknown", "unknown business"]);
+const PLACEHOLDER_PHONES = new Set(["", "n/a", "na", "hidden", "none", "null", "unknown"]);
+
+function extractDomain(website: string): string {
+  let cleaned = (website || "").trim();
+  if (cleaned.toLowerCase().startsWith("https://")) {
+    cleaned = cleaned.slice(8);
+  } else if (cleaned.toLowerCase().startsWith("http://")) {
+    cleaned = cleaned.slice(7);
+  }
+  return cleaned.split("/")[0].trim();
+}
+
+export function normalizeWhatsappPhone(phone: string, region: string = "KE"): string | null {
+  if (!phone || typeof phone !== "string") {
+    return null;
+  }
+
+  const raw = phone.trim();
+  if (PLACEHOLDER_PHONES.has(raw.toLowerCase())) {
+    return null;
+  }
+
+  if (raw.includes("*") || raw.toLowerCase().includes("x")) {
+    return null;
+  }
+
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length < 9) {
+    return null;
+  }
+
+  if (raw.startsWith("+")) {
+    return digits.length >= 9 && digits.length <= 15 ? digits : null;
+  }
+
+  const regionCode = (region || "").trim().toUpperCase();
+  if (
+    regionCode === "KE" &&
+    digits.length === 10 &&
+    (digits.startsWith("07") || digits.startsWith("01"))
+  ) {
+    return `254${digits.slice(1)}`;
+  }
+
+  if ((regionCode === "US" || regionCode === "CA") && digits.length === 10) {
+    return `1${digits}`;
+  }
+
+  return digits.length >= 10 && digits.length <= 15 ? digits : null;
+}
+
+export function getWhatsappPitch(lead: LeadItem): string {
+  const existing = (lead.whatsapp_pitch || lead.whatsappPitch || "").trim();
+  if (existing) {
+    return existing;
+  }
+
+  const rawRank = getPitchRank(lead);
+  let rank = rawRank !== null && [1, 2, 3, 4, 5].includes(rawRank) ? rawRank : 5;
+
+  const rawName = (lead.business_name || lead["Business Name"] || lead.name || "").trim();
+  const businessName = PLACEHOLDER_NAMES.has(rawName.toLowerCase()) ? "" : rawName;
+
+  const website = (lead.website || lead["Website"] || "").trim();
+  const domain = extractDomain(website);
+  const mobileLoadMs = getMobileLoadMs(lead);
+
+  if (rank === 1 && mobileLoadMs <= 0) {
+    rank = 5;
+  }
+
+  const greeting = businessName ? `Hi ${businessName},` : "Hi,";
+
+  if (rank === 1) {
+    const sec = (mobileLoadMs / 1000).toFixed(1);
+    return `${greeting} I tested ${domain || "your website"} on mobile and it took ${sec}s to load. Most mobile visitors leave after 3s. Would faster mobile loading help you convert more inquiries?`;
+  }
+  if (rank === 2) {
+    return `${greeting} I noticed ${domain || "your website"} loads over HTTP without SSL, so browsers flag it as Not Secure. Would you like help enabling HTTPS?`;
+  }
+  if (rank === 3) {
+    return `${greeting} I checked ${domain || "your website"} and noticed there is no chat widget for visitors reaching out after hours. Would an automated assistant help you capture those inquiries?`;
+  }
+  if (rank === 4) {
+    return `${greeting} I found ${businessName || "your business"} in a local directory, but didn't see a dedicated website. Are you looking to launch a site to capture more local search leads?`;
+  }
+  return `${greeting} I reviewed ${domain || "your website"} and the technical setup looks solid. Are you currently working on local search visibility to bring in more inbound inquiries?`;
+}
+
+export function getWhatsappUrl(lead: LeadItem): string | null {
+  const provided = lead.whatsapp_url ?? lead.whatsappUrl;
+  if (typeof provided === "string" && provided.startsWith("https://wa.me/")) {
+    return provided;
+  }
+
+  const phone = lead.phone || lead["Phone"] || lead.contact || lead["Contact"] || "";
+  const region = lead.region || lead["Region"] || "KE";
+  const digits = normalizeWhatsappPhone(phone, region);
+  if (!digits) {
+    return null;
+  }
+
+  const message = getWhatsappPitch(lead);
+  return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
+}
+
 export function evidence(lead: LeadItem): string {
   const parts: string[] = [];
   const loadMs = getMobileLoadMs(lead);
@@ -208,6 +319,8 @@ export function toCsv(leads: LeadItem[], fallback: { region: string; query: stri
     "region",
     "query",
     "found_at",
+    "whatsapp_pitch",
+    "whatsapp_url",
   ];
 
   const sorted = sortByPitch(leads);
@@ -223,6 +336,8 @@ export function toCsv(leads: LeadItem[], fallback: { region: string; query: stri
     const reg = lead.region || lead["Region"] || fallback.region;
     const searchQuery = lead.query || lead.search_query || lead["Search Query"] || fallback.query;
     const createdAt = lead.created_at || new Date().toISOString();
+    const whatsappPitch = getWhatsappPitch(lead);
+    const whatsappUrl = getWhatsappUrl(lead) ?? "";
 
     return [
       name,
@@ -236,6 +351,8 @@ export function toCsv(leads: LeadItem[], fallback: { region: string; query: stri
       reg,
       searchQuery,
       createdAt,
+      whatsappPitch,
+      whatsappUrl,
     ]
       .map((field) => `"${String(field ?? "").replace(/"/g, '""')}"`)
       .join(",");
@@ -270,6 +387,8 @@ export function toJson(leads: LeadItem[], fallback: { region: string; query: str
     found_at: lead.created_at || new Date().toISOString(),
     has_chatbot_widget: getHasChatbot(lead),
     mobile_load_ms: getMobileLoadMs(lead),
+    whatsapp_pitch: getWhatsappPitch(lead),
+    whatsapp_url: getWhatsappUrl(lead),
   }));
 
   return JSON.stringify(records, null, 2);
