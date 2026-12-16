@@ -78,8 +78,8 @@ export const DEFAULT_SOURCE_INFO: SourceMap = {
   },
   "yellowpages-intl": {
     label: "YellowPages Intl",
-    degraded: false,
-    note: "",
+    degraded: true,
+    note: "Reliable for US only; Kenya (503), UK (blocked), and CA/AU/AE are currently unavailable. Use Google Maps for international runs.",
   },
 };
 
@@ -171,6 +171,22 @@ export function createBatch(
   return apiRequest("/api/batches", getToken, {
     method: "POST",
     body: JSON.stringify({ items }),
+  });
+}
+
+export function getBatchLeads(
+  getToken: GetToken,
+  batchId: string,
+): Promise<Response> {
+  return apiRequest(`/api/batches/${encodeURIComponent(batchId)}/leads`, getToken);
+}
+
+export function cancelBatch(
+  getToken: GetToken,
+  batchId: string,
+): Promise<Response> {
+  return apiRequest(`/api/batches/${encodeURIComponent(batchId)}/cancel`, getToken, {
+    method: "POST",
   });
 }
 

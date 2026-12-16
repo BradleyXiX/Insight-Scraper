@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronDown, Layers, Play } from "lucide-react";
+import { ChevronDown, Download, FileJson, Layers, Play, X } from "lucide-react";
 import { useAppAuth } from "@/lib/app-auth";
+import { summarizeBatch } from "@/lib/batch";
 import {
+  cancelBatch,
   createBatch,
   formatJobTime,
   isActiveJob,
@@ -22,11 +24,25 @@ const LIMIT_OPTIONS = [10, 25, 50];
 
 export interface BatchPanelProps {
   onSelectJob?: (job: ScrapeJob) => void;
+  onViewAllBatch?: (batchId: string, jobs: ScrapeJob[]) => void;
+  onBatchUpdate?: (batchId: string, jobs: ScrapeJob[]) => void;
+  onExportBatchCsv?: (batchId: string) => void;
+  onExportBatchJson?: (batchId: string) => void;
   selectedJobId?: string | null;
+  viewingAllBatch?: boolean;
   sourceMap?: SourceMap;
 }
 
-export function BatchPanel({ onSelectJob, selectedJobId, sourceMap }: BatchPanelProps) {
+export function BatchPanel({
+  onSelectJob,
+  onViewAllBatch,
+  onBatchUpdate,
+  onExportBatchCsv,
+  onExportBatchJson,
+  selectedJobId,
+  viewingAllBatch,
+  sourceMap,
+}: BatchPanelProps) {
   const { getToken } = useAppAuth();
 
   const currentSourceMap = sourceMap ?? DEFAULT_SOURCE_INFO;
@@ -47,6 +63,7 @@ export function BatchPanel({ onSelectJob, selectedJobId, sourceMap }: BatchPanel
   const [batchId, setBatchId] = useState<string | null>(null);
   const [jobs, setJobs] = useState<ScrapeJob[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [cancellingBatch, setCancellingBatch] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const lines = queriesText
@@ -87,7 +104,9 @@ export function BatchPanel({ onSelectJob, selectedJobId, sourceMap }: BatchPanel
       const data: BatchResponse = await response.json();
       setBatchId(data.batch_id);
       setJobs(data.jobs);
-      if (data.jobs.length > 0 && onSelectJob) {
+      if (onViewAllBatch) {
+        onViewAllBatch(data.batch_id, data.jobs);
+      } else if (data.jobs.length > 0 && onSelectJob) {
         onSelectJob(data.jobs[0]);
       }
     } catch {
@@ -112,6 +131,7 @@ export function BatchPanel({ onSelectJob, selectedJobId, sourceMap }: BatchPanel
           const page: JobPage = await response.json();
           if (cancelled) return;
           setJobs(page.jobs);
+          onBatchUpdate?.(batchId, page.jobs);
 
           const hasActive = page.jobs.some((job) => isActiveJob(job));
           if (hasActive) {
@@ -130,12 +150,29 @@ export function BatchPanel({ onSelectJob, selectedJobId, sourceMap }: BatchPanel
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [batchId, getToken]);
+  }, [batchId, getToken, onBatchUpdate]);
 
-  const queuedCount = jobs.filter((j) => j.status === "queued").length;
-  const runningCount = jobs.filter((j) => j.status === "running").length;
-  const succeededCount = jobs.filter((j) => j.status === "succeeded").length;
-  const failedCount = jobs.filter((j) => j.status === "failed" || j.status === "cancelled").length;
+  const handleCancelBatch = async () => {
+    if (!batchId || cancellingBatch) return;
+    setCancellingBatch(true);
+    setError(null);
+    try {
+      const response = await cancelBatch(getToken, batchId);
+      if (!response.ok) {
+        setError(await readFailure(response));
+        return;
+      }
+      const data: BatchResponse = await response.json();
+      setJobs(data.jobs);
+      onBatchUpdate?.(batchId, data.jobs);
+    } catch {
+      setError(NETWORK_FAILURE);
+    } finally {
+      setCancellingBatch(false);
+    }
+  };
+
+  const summary = summarizeBatch(jobs);
 
   return (
     <div className="panel p-6 space-y-6">
@@ -253,7 +290,7 @@ export function BatchPanel({ onSelectJob, selectedJobId, sourceMap }: BatchPanel
 
       {jobs.length > 0 && (
         <div className="space-y-4 pt-4 border-t border-border">
-          <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center justify-between flex-wrap gap-3">
             <div className="flex items-center gap-2">
               <Layers className="w-4 h-4 text-accent" />
               <h3 className="heading-6 text-foreground">Batch progress</h3>
@@ -261,11 +298,64 @@ export function BatchPanel({ onSelectJob, selectedJobId, sourceMap }: BatchPanel
                 ({jobs.length} total)
               </span>
             </div>
-            <div className="flex items-center gap-3 text-xs font-mono">
-              <span className="text-foreground/70">Queued: {queuedCount}</span>
-              <span className="text-accent">Running: {runningCount}</span>
-              <span className="text-foreground">Done: {succeededCount}</span>
-              {failedCount > 0 && <span className="text-danger">Failed: {failedCount}</span>}
+            <div className="flex items-center flex-wrap gap-3 text-xs font-mono">
+              <span className="text-foreground/70">Queued: {summary.queued}</span>
+              <span className="text-accent">Running: {summary.running}</span>
+              <span className="text-foreground">Done: {summary.done}</span>
+              {summary.empty > 0 && (
+                <span className="text-foreground/60">Empty: {summary.empty}</span>
+              )}
+              {summary.failed > 0 && (
+                <span className="text-danger">Failed: {summary.failed}</span>
+              )}
+              {batchId && summary.hasActive && (
+                <button
+                  type="button"
+                  onClick={() => void handleCancelBatch()}
+                  disabled={cancellingBatch}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-surface border border-border text-foreground hover:text-danger hover:border-danger/40 disabled:text-foreground/60 disabled:cursor-not-allowed transition-colors uppercase tracking-wider cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  {cancellingBatch ? "Cancelling..." : "Cancel batch"}
+                </button>
+              )}
+              {batchId && summary.totalLeads > 0 && (
+                <>
+                  {onViewAllBatch && (
+                    <button
+                      type="button"
+                      onClick={() => onViewAllBatch(batchId, jobs)}
+                      className={`px-2.5 py-1 bg-surface border transition-colors uppercase tracking-wider cursor-pointer ${
+                        viewingAllBatch
+                          ? "border-accent text-accent"
+                          : "border-border text-foreground hover:text-white hover:border-foreground/40"
+                      }`}
+                    >
+                      All leads ({summary.totalLeads})
+                    </button>
+                  )}
+                  {onExportBatchCsv && (
+                    <button
+                      type="button"
+                      onClick={() => onExportBatchCsv(batchId)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-surface border border-border text-foreground hover:text-white hover:border-foreground/40 transition-colors uppercase tracking-wider cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      CSV
+                    </button>
+                  )}
+                  {onExportBatchJson && (
+                    <button
+                      type="button"
+                      onClick={() => onExportBatchJson(batchId)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-surface border border-border text-foreground hover:text-white hover:border-foreground/40 transition-colors uppercase tracking-wider cursor-pointer"
+                    >
+                      <FileJson className="w-3.5 h-3.5" />
+                      JSON
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           </div>
 
@@ -280,23 +370,30 @@ export function BatchPanel({ onSelectJob, selectedJobId, sourceMap }: BatchPanel
                     isSelected ? "bg-surface-hover" : "hover:bg-surface-hover"
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span
-                      className={`w-2 h-2 shrink-0 ${
-                        j.status === "succeeded"
-                          ? "bg-foreground"
-                          : j.status === "running"
-                            ? "bg-accent motion-safe:animate-pulse"
-                            : j.status === "failed" || j.status === "cancelled"
-                              ? "bg-danger"
-                              : "bg-foreground/40"
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span className="text-white truncate font-medium">{j.query}</span>
-                    <span className="text-foreground/60 shrink-0">
-                      {j.region} · {j.source}
-                    </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`w-2 h-2 shrink-0 ${
+                          j.status === "succeeded"
+                            ? "bg-foreground"
+                            : j.status === "running"
+                              ? "bg-accent motion-safe:animate-pulse"
+                              : j.status === "failed" || j.status === "cancelled"
+                                ? "bg-danger"
+                                : "bg-foreground/40"
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="text-white truncate font-medium">{j.query}</span>
+                      <span className="text-foreground/60 shrink-0">
+                        {j.region} · {j.source}
+                      </span>
+                    </div>
+                    {j.status === "failed" && j.error && (
+                      <p className="text-danger text-xs font-mono truncate mt-1" title={j.error}>
+                        {j.error}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-4 shrink-0">
