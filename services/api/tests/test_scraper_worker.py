@@ -155,3 +155,66 @@ def test_names_match_guards_against_stale_detail_pane():
     assert scraper_worker._names_match("Inca Restaurant", "CRAVE KENYA - KILIMANI") is False
     assert scraper_worker._names_match("CJ's", "The Carnivore Restaurant") is False
     assert scraper_worker._names_match("", "Anything") is False
+
+
+def test_audit_website_signal_captures_redirected_https_final_url():
+    class RedirectPage:
+        def __init__(self):
+            self.url = ""
+
+        async def goto(self, url, **kwargs):
+            self.url = "https://upgraded.example/"
+            return SimpleNamespace(status=200)
+
+        async def wait_for_load_state(self, state, **kwargs):
+            return None
+
+        async def evaluate(self, script):
+            if "performance" in script:
+                return 900
+            return True
+
+        async def content(self):
+            return "<html><head><title>Upgraded</title></head><body>Hello</body></html>"
+
+        async def close(self):
+            return None
+
+    class FakeContext:
+        async def add_init_script(self, script):
+            return None
+
+        async def route(self, pattern, handler):
+            return None
+
+        async def new_page(self):
+            return RedirectPage()
+
+        async def close(self):
+            return None
+
+    class FakeBrowser:
+        async def new_context(self, **kwargs):
+            return FakeContext()
+
+    res = asyncio.run(scraper_worker._audit_website_signal(FakeBrowser(), "http://upgraded.example"))
+    assert res["final_url"] == "https://upgraded.example/"
+    assert res["audit_failed"] is False
+
+
+def test_compute_pitch_avoids_false_claims_on_failed_audits_and_respects_https_upgrade():
+    rank_fail, hook_fail = scraper_worker.compute_pitch(
+        "https://unreachable.example", 0, False, audit_failed=True
+    )
+    assert rank_fail == 5
+    assert "verify manually" in hook_fail.lower()
+
+    rank_https, _ = scraper_worker.compute_pitch(
+        "https://upgraded.example/", 1200, True, audit_failed=False
+    )
+    assert rank_https == 5
+
+    rank_http, _ = scraper_worker.compute_pitch(
+        "http://still-http.example/", 1200, True, audit_failed=False
+    )
+    assert rank_http == 2

@@ -245,9 +245,26 @@ def _calculate_pagespeed_score(load_time_seconds: float) -> int:
     else:
         return max(15, int(45 - min(30, (load_time_seconds - 5.5) * 5)))
 
-def _get_pitch_hook(website: str | None, mobile_load_ms: int, has_chatbot: bool) -> tuple[int, str]:
-    """Generates the sales pitch rank and hook based on ordered signal precedence."""
+def compute_pitch(
+    website: str | None,
+    mobile_load_ms: int,
+    has_chatbot: bool,
+    audit_failed: bool = False,
+) -> tuple[int, str]:
+    """Generate pitch rank and hook without making unverified claims when a site audit failed."""
+    if audit_failed and (website or "").strip():
+        return (5, "Site could not be reached during audit — verify manually before pitching.")
     return parsers.pitch_rank_for(website, mobile_load_ms, has_chatbot)
+
+
+def _get_pitch_hook(
+    website: str | None,
+    mobile_load_ms: int,
+    has_chatbot: bool,
+    audit_failed: bool = False,
+) -> tuple[int, str]:
+    """Generates the sales pitch rank and hook based on ordered signal precedence."""
+    return compute_pitch(website, mobile_load_ms, has_chatbot, audit_failed=audit_failed)
 
 async def _audit_website_signal(browser, target_url: str) -> dict:
     """
@@ -284,6 +301,7 @@ async def _audit_website_signal(browser, target_url: str) -> dict:
     socials = []
     business_name = ""
     html = ""
+    final_url = ""
 
     try:
         page = await context.new_page()
@@ -295,6 +313,10 @@ async def _audit_website_signal(browser, target_url: str) -> dict:
                 await page.wait_for_load_state("load", timeout=4000)
             except Exception:
                 pass
+
+            raw_final = (getattr(page, "url", "") or "").strip()
+            if raw_final.lower().startswith(("http://", "https://")):
+                final_url = raw_final
 
             end_time = time.perf_counter()
             wall_clock_ms = int((end_time - start_time) * 1000)
@@ -398,6 +420,7 @@ async def _audit_website_signal(browser, target_url: str) -> dict:
         "mobile_load_ms": mobile_load_ms,
         "has_chatbot": has_chatbot,
         "audit_failed": not bool(html),
+        "final_url": final_url,
     }
 
 def select_scraper_route(source: str, region: str) -> str:
@@ -763,6 +786,7 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
             socials = cand.get("Socials", [])
             has_chatbot = False
             mobile_load_ms = 0
+            audit_failed = False
 
             if website:
                 async with audit_sem:
@@ -778,7 +802,12 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
                             socials = audit_res["socials"]
                         has_chatbot = audit_res.get("has_chatbot", False)
                         mobile_load_ms = audit_res.get("mobile_load_ms", 0)
+                        audit_failed = bool(audit_res.get("audit_failed", False))
+                        resolved_url = (audit_res.get("final_url") or "").strip()
+                        if website.lower().startswith("http://") and resolved_url.lower().startswith("https://"):
+                            website = resolved_url
                     except Exception as e:
+                        audit_failed = True
                         print(f"Error auditing website {website}: {e}", file=sys.stderr)
 
             email_socials_parts = []
@@ -788,7 +817,9 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
                 email_socials_parts.append(f"Socials: {', '.join(socials[:2])}")
             email_socials_str = " | ".join(email_socials_parts) if email_socials_parts else "N/A"
 
-            pitch_rank, pitch_hook = _get_pitch_hook(website, mobile_load_ms, has_chatbot)
+            pitch_rank, pitch_hook = compute_pitch(
+                website, mobile_load_ms, has_chatbot, audit_failed=audit_failed
+            )
             pagespeed_score = _calculate_pagespeed_score(mobile_load_ms / 1000.0) if mobile_load_ms > 0 else 0
 
             return {
@@ -842,7 +873,13 @@ async def _audit_urls_cli(urls_input: str, limit: int = 15) -> list[dict]:
             audit = await _audit_website_signal(browser, target_url)
             load_ms = audit.get("mobile_load_ms", 0)
             has_chat = audit.get("has_chatbot", False)
-            pitch_rank, pitch = _get_pitch_hook(target_url, load_ms, has_chat)
+            audit_failed = bool(audit.get("audit_failed", False))
+            resolved_url = (audit.get("final_url") or "").strip()
+            if target_url.lower().startswith("http://") and resolved_url.lower().startswith("https://"):
+                target_url = resolved_url
+            pitch_rank, pitch = compute_pitch(
+                target_url, load_ms, has_chat, audit_failed=audit_failed
+            )
             score = _calculate_pagespeed_score(load_ms / 1000.0) if load_ms > 0 else 0
 
             email_socials_parts = []
