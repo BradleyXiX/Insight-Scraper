@@ -396,19 +396,37 @@ async def _audit_website_signal(browser, target_url: str) -> dict:
         "has_chatbot": has_chatbot
     }
 
+def select_scraper_route(source: str, region: str) -> str:
+    """Resolve the scraping adapter route from the explicit source selection."""
+    _ = region  # Region shapes query localization/directory choice, never overrides explicit source.
+    norm = (source or "gmaps").strip().lower()
+    if norm in ("yellowpageskenya", "ke"):
+        return "kenya-directory"
+    if norm in ("yellowpages-intl", "directory"):
+        return "yellowpages-intl"
+    if norm in ("duckduckgo-places", "ddg"):
+        return "duckduckgo-places"
+    return "gmaps"
+
+
 async def _scrape_kenya_directory(page, search_query: str, limit: int) -> list[dict]:
     """Scrapes yellowpageskenya.com for the KE region."""
     encoded_query = urllib.parse.quote(search_query)
     target_url = f"https://yellowpageskenya.com/search-results/{encoded_query}"
 
     try:
-        await page.goto(target_url, timeout=30000)
+        response = await page.goto(target_url, timeout=30000, wait_until="domcontentloaded")
+        if response is not None and response.status >= 400:
+            raise RuntimeError(
+                f"YellowPages Kenya returned HTTP {response.status}. Try Google Maps instead."
+            )
         await asyncio.sleep(random.uniform(2.0, 3.5))
         html = await page.content()
         return parsers.parse_kenya(html, limit=limit)
+    except RuntimeError:
+        raise
     except Exception as e:
-        print(f"Kenya directory scraping error: {e}", file=sys.stderr)
-        return []
+        raise RuntimeError(f"YellowPages Kenya request failed: {e}") from e
 
 
 async def _scrape_google_maps(page, query: str, region: str, limit: int) -> list[dict]:
@@ -424,7 +442,9 @@ async def _scrape_google_maps(page, query: str, region: str, limit: int) -> list
     url = f"https://www.google.com/maps/search/{encoded_query}?hl=en"
 
     try:
-        await page.goto(url, timeout=30000, wait_until="domcontentloaded")
+        response = await page.goto(url, timeout=30000, wait_until="domcontentloaded")
+        if response is not None and response.status >= 400:
+            raise RuntimeError(f"Google Maps returned HTTP {response.status}.")
         await asyncio.sleep(random.uniform(2.5, 4.0))
 
         # Handle cookie consent dialogues if present
@@ -451,21 +471,49 @@ async def _scrape_google_maps(page, query: str, region: str, limit: int) -> list
         except Exception:
             pass
 
-        # Scroll to load up to limit items
-        scroll_attempts = 0
-        while scroll_attempts < 6:
-            scroll_attempts += 1
+        # Adaptive scroll scaled to requested limit
+        max_scrolls = max(6, min(25, (limit // 3) + 4))
+        prev_count = 0
+        stale_rounds = 0
+        for _ in range(max_scrolls):
             await page.evaluate("""() => {
-                const feed = document.querySelector('div[role="feed"]') || window;
-                feed.scrollBy(0, 1000);
+                const feed = document.querySelector('div[role="feed"]');
+                if (feed) {
+                    feed.scrollTop = feed.scrollHeight;
+                } else {
+                    window.scrollBy(0, 1200);
+                }
             }""")
             await asyncio.sleep(1.2)
 
+            scroll_state = await page.evaluate("""() => {
+                const count = document.querySelectorAll(
+                    'div[role="feed"] > div > div[role="article"], div[role="article"]'
+                ).length;
+                const feed = document.querySelector('div[role="feed"]');
+                const text = (feed ? feed.innerText : document.body.innerText) || '';
+                const endReached = text.includes("You've reached the end of the list");
+                return { count, endReached };
+            }""")
+            count = int((scroll_state or {}).get("count", 0))
+            end_reached = bool((scroll_state or {}).get("endReached", False))
+
+            if count >= limit or end_reached:
+                break
+            if count == prev_count:
+                stale_rounds += 1
+                if stale_rounds >= 3:
+                    break
+            else:
+                stale_rounds = 0
+                prev_count = count
+
         html = await page.content()
         return parsers.parse_gmaps(html, region=region, limit=limit)
+    except RuntimeError:
+        raise
     except Exception as e:
-        print(f"Google Maps scraping error: {e}", file=sys.stderr)
-        return []
+        raise RuntimeError(f"Google Maps request failed: {e}") from e
 
 
 async def _scrape_duckduckgo_places(page, query: str, region: str, limit: int) -> list[dict]:
@@ -487,34 +535,34 @@ async def _scrape_duckduckgo_places(page, query: str, region: str, limit: int) -
 
 async def _scrape_yellowpages_intl(page, query: str, region: str, limit: int) -> list[dict]:
     """Scrapes country-specific business directories (YellowPages US, Yell UK, etc.)."""
+    region = region.upper()
     if region == "KE":
         return await _scrape_kenya_directory(page, query, limit)
 
     encoded_query = urllib.parse.quote(query)
 
+    if region == "US":
+        url = f"https://www.yellowpages.com/search?search_terms={encoded_query}"
+    elif region == "GB":
+        url = f"https://www.yell.com/ucs/UcsSearchAction.do?keywords={encoded_query}"
+    else:
+        raise RuntimeError(
+            f"YellowPages Intl is not available for {region}. Use Google Maps instead."
+        )
+
     try:
-        if region == "US":
-            url = f"https://www.yellowpages.com/search?search_terms={encoded_query}"
-            await page.goto(url, timeout=25000, wait_until="domcontentloaded")
-            await asyncio.sleep(2.0)
-            html = await page.content()
-            return parsers.parse_yellowpages(html, region=region, limit=limit)
-
-        elif region == "GB":
-            url = f"https://www.yell.com/ucs/UcsSearchAction.do?keywords={encoded_query}"
-            await page.goto(url, timeout=25000, wait_until="domcontentloaded")
-            await asyncio.sleep(2.0)
-            html = await page.content()
-            return parsers.parse_yellowpages(html, region=region, limit=limit)
-
-        elif region in ["CA", "AU", "AE"]:
-            # DuckDuckGo Places as verified fallback for CA, AU, AE international directories
-            return await _scrape_duckduckgo_places(page, query, region, limit)
-
+        response = await page.goto(url, timeout=25000, wait_until="domcontentloaded")
+        if response is not None and response.status >= 400:
+            raise RuntimeError(
+                f"Directory for {region} returned HTTP {response.status} (blocked or unavailable). Try Google Maps instead."
+            )
+        await asyncio.sleep(2.0)
+        html = await page.content()
+        return parsers.parse_yellowpages(html, region=region, limit=limit)
+    except RuntimeError:
+        raise
     except Exception as e:
-        print(f"International YellowPages error for {region}: {e}", file=sys.stderr)
-
-    return []
+        raise RuntimeError(f"Directory for {region} request failed: {e}") from e
 
 async def run_scraper(query: str, region: str = "US", source: str = "gmaps", limit: int = 25) -> list[dict]:
     """
@@ -557,24 +605,17 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
         await context.add_init_script(STEALTH_INIT_SCRIPT)
         page = await context.new_page()
 
-        # Route by source
-        norm_source = source.lower()
+        # Route by explicit source selection
+        route = select_scraper_route(source, region)
 
-        if region == "KE" or norm_source in ["yellowpageskenya", "ke"]:
+        if route == "kenya-directory":
             raw_candidates = await _scrape_kenya_directory(page, query, limit)
-        elif norm_source in ["yellowpages-intl", "directory"]:
+        elif route == "yellowpages-intl":
             raw_candidates = await _scrape_yellowpages_intl(page, query, region, limit)
-        elif norm_source in ["duckduckgo-places", "ddg"]:
+        elif route == "duckduckgo-places":
             raw_candidates = await _scrape_duckduckgo_places(page, query, region, limit)
-        else: # Default: gmaps
+        else:
             raw_candidates = await _scrape_google_maps(page, query, region, limit)
-
-        # Multi-source cascade fallback: if primary source returned 0 or few, augment via DuckDuckGo
-        if len(raw_candidates) < min(5, limit) and region != "KE":
-            augmented = await _scrape_duckduckgo_places(page, query, region, limit - len(raw_candidates))
-            for cand in augmented:
-                if not any(c.get("Business Name") == cand.get("Business Name") for c in raw_candidates):
-                    raw_candidates.append(cand)
 
         # Deep Signal Inspection on Prospect Websites
         final_leads = []
