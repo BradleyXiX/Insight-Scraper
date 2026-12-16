@@ -156,6 +156,13 @@ def parse_gmaps(
             if website_el and website_el.get("href"):
                 website = _sanitize_website_url(website_el["href"])
 
+            place_el = card.select_one('a[href*="/maps/place/"]')
+            place_url = (
+                place_el["href"].strip()
+                if (place_el and place_el.get("href"))
+                else ""
+            )
+
             card_text = card.get_text(separator=" ")
             phone = _extract_phone_from_soup(card, card_text)
 
@@ -164,6 +171,7 @@ def parse_gmaps(
                     "Business Name": name,
                     "Phone": phone,
                     "Website": website,
+                    "Place_URL": place_url,
                     "Email": "",
                     "Socials": [],
                     "Has_Chatbot_Widget": False,
@@ -175,6 +183,48 @@ def parse_gmaps(
     except Exception:
         return []
     return leads
+
+
+def parse_gmaps_detail(html: str) -> tuple[str, str]:
+    """Extract (website, phone) from a Google Maps place detail pane HTML."""
+    if not html or not isinstance(html, str):
+        return ("", "Hidden")
+    try:
+        soup = BeautifulSoup(html, "html.parser")
+        website = ""
+        website_el = (
+            soup.select_one('a[data-item-id="authority"]')
+            or soup.select_one('a[aria-label^="Website:"]')
+        )
+        if website_el and website_el.get("href"):
+            website = _sanitize_website_url(website_el["href"])
+
+        phone = "Hidden"
+        phone_btn = soup.select_one('button[data-item-id^="phone:tel:"]')
+        if phone_btn and phone_btn.get("data-item-id"):
+            raw = phone_btn["data-item-id"].replace("phone:tel:", "", 1).strip()
+            candidate = urllib.parse.unquote(raw)
+            if candidate:
+                phone = candidate
+
+        if phone == "Hidden":
+            tel_link = soup.select_one('a[href^="tel:"]')
+            if tel_link and tel_link.get("href"):
+                raw = tel_link["href"].replace("tel:", "", 1).strip()
+                candidate = urllib.parse.unquote(raw)
+                if candidate:
+                    phone = candidate
+
+        if phone == "Hidden":
+            phone_aria = soup.select_one('button[aria-label^="Phone:"]')
+            if phone_aria and phone_aria.get("aria-label"):
+                candidate = phone_aria["aria-label"].split(":", 1)[-1].strip()
+                if candidate:
+                    phone = candidate
+
+        return (website, phone)
+    except Exception:
+        return ("", "Hidden")
 
 
 def parse_duckduckgo(

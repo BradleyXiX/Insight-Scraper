@@ -151,3 +151,39 @@ def test_gmaps_filters_relative_aclk_ad_links_and_unwraps_adurl():
     assert leads[1]["Website"] == "https://real-solar.co.ke/"
     assert leads[2]["Website"] == "https://organic-biz.co.ke/"
 
+
+def test_gmaps_extracts_place_url_and_parses_detail_pane():
+    list_html = """
+    <div role="feed">
+      <div>
+        <div role="article" aria-label="Nairobi Street Kitchen">
+          <a class="hfpxzc" href="https://www.google.com/maps/place/Nairobi+Street+Kitchen/data=!4m7">Nairobi Street Kitchen</a>
+          <div class="fontHeadlineSmall">Nairobi Street Kitchen</div>
+        </div>
+      </div>
+    </div>
+    """
+    leads = parsers.parse_gmaps(list_html, region="KE")
+    assert len(leads) == 1
+    assert leads[0]["Website"] == ""
+    assert leads[0]["Phone"] == "Hidden"
+    assert leads[0]["Place_URL"] == "https://www.google.com/maps/place/Nairobi+Street+Kitchen/data=!4m7"
+
+    detail_html = """
+    <div role="main">
+      <h1 class="DUwDvf">Nairobi Street Kitchen</h1>
+      <a data-item-id="authority" href="http://www.nairobistreetkitchen.com/">Website</a>
+      <button data-item-id="phone:tel:0707800800">0707 800800</button>
+    </div>
+    """
+    website, phone = parsers.parse_gmaps_detail(detail_html)
+    assert website == "http://www.nairobistreetkitchen.com/"
+    assert phone == "0707800800"
+
+    ad_detail_html = """
+    <div role="main">
+      <a data-item-id="authority" href="/aclk?sa=L&amp;adurl=">Website</a>
+    </div>
+    """
+    assert parsers.parse_gmaps_detail(ad_detail_html) == ("", "Hidden")
+

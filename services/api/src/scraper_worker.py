@@ -433,6 +433,134 @@ async def _scrape_kenya_directory(page, search_query: str, limit: int) -> list[d
         raise RuntimeError(f"YellowPages Kenya request failed: {e}") from e
 
 
+def _names_match(expected: str, actual: str) -> bool:
+    """Check whether a detail-pane heading matches the expected card business name."""
+    a = re.sub(r"[^a-z0-9]+", " ", (expected or "").lower()).strip()
+    b = re.sub(r"[^a-z0-9]+", " ", (actual or "").lower()).strip()
+    if not a or not b:
+        return False
+    return a == b or a in b or b in a
+
+
+async def _read_detail_pane_html(page) -> str:
+    detail_pane = page.locator('div[role="main"]:has(h1.DUwDvf)').first
+    if await detail_pane.count() > 0:
+        return await detail_pane.inner_html()
+    return await page.content()
+
+
+async def _hydrate_gmaps_details(page, candidates: list[dict]) -> list[dict]:
+    """Fill missing websites and phones by opening each candidate's Maps detail pane."""
+    needs_hydration = [
+        c for c in candidates if not c.get("Website") or c.get("Phone") == "Hidden"
+    ]
+    if not needs_hydration:
+        return candidates
+
+    card_locs = page.locator('div[role="feed"] > div > div[role="article"]')
+    card_count = await card_locs.count()
+
+    card_by_url: dict[str, int] = {}
+    card_by_name: dict[str, int] = {}
+    for idx in range(card_count):
+        card = card_locs.nth(idx)
+        try:
+            link = card.locator('a[href*="/maps/place/"]').first
+            if await link.count() > 0:
+                href = (await link.get_attribute("href") or "").strip()
+                if href:
+                    card_by_url.setdefault(href, idx)
+            label = (await card.get_attribute("aria-label") or "").strip()
+            if not label:
+                hl = card.locator('div.fontHeadlineSmall, div[class*="qBF1Pd"]').first
+                if await hl.count() > 0:
+                    label = (await hl.inner_text()).strip()
+            norm_label = re.sub(r"[^a-z0-9]+", " ", label.lower()).strip()
+            if norm_label:
+                card_by_name.setdefault(norm_label, idx)
+        except Exception:
+            continue
+
+    fallback_candidates: list[dict] = []
+
+    for cand in needs_hydration:
+        place_url = (cand.get("Place_URL") or "").strip()
+        norm_name = re.sub(
+            r"[^a-z0-9]+", " ", (cand.get("Business Name") or "").lower()
+        ).strip()
+        card_idx = card_by_url.get(place_url)
+        if card_idx is None and norm_name:
+            card_idx = card_by_name.get(norm_name)
+
+        if card_idx is None:
+            fallback_candidates.append(cand)
+            continue
+
+        try:
+            place_link = card_locs.nth(card_idx).locator('a[href*="/maps/place/"]').first
+            if await place_link.count() == 0:
+                fallback_candidates.append(cand)
+                continue
+
+            await place_link.scroll_into_view_if_needed(timeout=4000)
+            await place_link.click(timeout=5000)
+
+            matched = False
+            for _ in range(20):
+                await asyncio.sleep(0.15)
+                h1_loc = page.locator("h1.DUwDvf").first
+                if await h1_loc.count() > 0:
+                    h1_text = (await h1_loc.inner_text()).strip()
+                    if _names_match(cand.get("Business Name", ""), h1_text):
+                        matched = True
+                        break
+
+            if not matched:
+                fallback_candidates.append(cand)
+                continue
+
+            await asyncio.sleep(0.25)
+            detail_html = await _read_detail_pane_html(page)
+            detail_web, detail_phone = parsers.parse_gmaps_detail(detail_html)
+            if not cand.get("Website") and detail_web:
+                cand["Website"] = detail_web
+            if cand.get("Phone") == "Hidden" and detail_phone != "Hidden":
+                cand["Phone"] = detail_phone
+        except Exception:
+            fallback_candidates.append(cand)
+
+    for cand in fallback_candidates:
+        place_url = (cand.get("Place_URL") or "").strip()
+        if not place_url:
+            continue
+        try:
+            await page.goto(place_url, timeout=15000, wait_until="domcontentloaded")
+            matched = False
+            for _ in range(24):
+                await asyncio.sleep(0.15)
+                h1_loc = page.locator("h1.DUwDvf").first
+                if await h1_loc.count() > 0:
+                    h1_text = (await h1_loc.inner_text()).strip()
+                    if _names_match(cand.get("Business Name", ""), h1_text):
+                        matched = True
+                        break
+
+            if not matched:
+                continue
+
+            await asyncio.sleep(0.25)
+            detail_html = await _read_detail_pane_html(page)
+            detail_web, detail_phone = parsers.parse_gmaps_detail(detail_html)
+            if not cand.get("Website") and detail_web:
+                cand["Website"] = detail_web
+            if cand.get("Phone") == "Hidden" and detail_phone != "Hidden":
+                cand["Phone"] = detail_phone
+        except Exception:
+            continue
+
+    return candidates
+
+
 async def _scrape_google_maps(page, query: str, region: str, limit: int) -> list[dict]:
     """Scrapes Google Maps Places for international queries."""
     meta = REGION_METADATA.get(region, REGION_METADATA["US"])
@@ -513,7 +641,8 @@ async def _scrape_google_maps(page, query: str, region: str, limit: int) -> list
                 prev_count = count
 
         html = await page.content()
-        return parsers.parse_gmaps(html, region=region, limit=limit)
+        candidates = parsers.parse_gmaps(html, region=region, limit=limit)
+        return await _hydrate_gmaps_details(page, candidates)
     except RuntimeError:
         raise
     except Exception as e:
@@ -621,9 +750,13 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
         else:
             raw_candidates = await _scrape_google_maps(page, query, region, limit)
 
-        # Deep Signal Inspection on Prospect Websites
-        final_leads = []
-        for cand in raw_candidates[:limit]:
+        # Deep Signal Inspection on Prospect Websites with bounded concurrency
+        low_mem = os.getenv("LOW_MEMORY_MODE", "true").lower() in ("true", "1", "yes")
+        default_conc = 2 if low_mem else 3
+        audit_concurrency = max(1, int(os.getenv("AUDIT_CONCURRENCY", str(default_conc))))
+        audit_sem = asyncio.Semaphore(audit_concurrency)
+
+        async def _build_lead(cand: dict) -> dict:
             website = cand.get("Website", "").strip()
             phone = cand.get("Phone", "Hidden")
             email = cand.get("Email", "")
@@ -632,22 +765,22 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
             mobile_load_ms = 0
 
             if website:
-                try:
-                    audit_res = await _audit_website_signal(browser, website)
-                    if not cand.get("Business Name") or cand.get("Business Name") == "Unknown Business":
-                        cand["Business Name"] = audit_res.get("business_name") or cand["Business Name"]
-                    if phone == "Hidden" and audit_res.get("phone") != "Hidden":
-                        phone = audit_res["phone"]
-                    if not email and audit_res.get("email"):
-                        email = audit_res["email"]
-                    if not socials and audit_res.get("socials"):
-                        socials = audit_res["socials"]
-                    has_chatbot = audit_res.get("has_chatbot", False)
-                    mobile_load_ms = audit_res.get("mobile_load_ms", 0)
-                except Exception as e:
-                    print(f"Error auditing website {website}: {e}", file=sys.stderr)
+                async with audit_sem:
+                    try:
+                        audit_res = await _audit_website_signal(browser, website)
+                        if not cand.get("Business Name") or cand.get("Business Name") == "Unknown Business":
+                            cand["Business Name"] = audit_res.get("business_name") or cand["Business Name"]
+                        if phone == "Hidden" and audit_res.get("phone") != "Hidden":
+                            phone = audit_res["phone"]
+                        if not email and audit_res.get("email"):
+                            email = audit_res["email"]
+                        if not socials and audit_res.get("socials"):
+                            socials = audit_res["socials"]
+                        has_chatbot = audit_res.get("has_chatbot", False)
+                        mobile_load_ms = audit_res.get("mobile_load_ms", 0)
+                    except Exception as e:
+                        print(f"Error auditing website {website}: {e}", file=sys.stderr)
 
-            # Format social links and emails
             email_socials_parts = []
             if email:
                 email_socials_parts.append(f"Email: {email}")
@@ -655,13 +788,10 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
                 email_socials_parts.append(f"Socials: {', '.join(socials[:2])}")
             email_socials_str = " | ".join(email_socials_parts) if email_socials_parts else "N/A"
 
-            gc.collect()
-
-            # Pitch Hook calculation
             pitch_rank, pitch_hook = _get_pitch_hook(website, mobile_load_ms, has_chatbot)
             pagespeed_score = _calculate_pagespeed_score(mobile_load_ms / 1000.0) if mobile_load_ms > 0 else 0
 
-            final_leads.append({
+            return {
                 "Business Name": cand.get("Business Name", "Unknown Business"),
                 "Contact": phone if phone != "Hidden" else (email or "N/A"),
                 "Phone": phone,
@@ -678,7 +808,10 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
                 "Pitch_Hook": pitch_hook,
                 "Pitch_Rank": pitch_rank,
                 "pitch_rank": pitch_rank,
-            })
+            }
+
+        final_leads = list(await asyncio.gather(*[_build_lead(cand) for cand in raw_candidates[:limit]]))
+        gc.collect()
 
         await page.close()
         await context.close()

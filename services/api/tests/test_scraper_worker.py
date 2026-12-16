@@ -147,3 +147,11 @@ def test_audit_website_signal_does_not_fabricate_load_time_on_failure():
     result = asyncio.run(scraper_worker._audit_website_signal(FakeBrowser(), "https://broken.example"))
     assert result["mobile_load_ms"] == 0
     assert result["audit_failed"] is True
+
+
+def test_names_match_guards_against_stale_detail_pane():
+    assert scraper_worker._names_match("Nairobi Street Kitchen", "Nairobi Street Kitchen") is True
+    assert scraper_worker._names_match("About Thyme Restaurant", "About Thyme") is True
+    assert scraper_worker._names_match("Inca Restaurant", "CRAVE KENYA - KILIMANI") is False
+    assert scraper_worker._names_match("CJ's", "The Carnivore Restaurant") is False
+    assert scraper_worker._names_match("", "Anything") is False
