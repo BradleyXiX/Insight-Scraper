@@ -97,6 +97,28 @@ def _extract_emails_and_socials(
     return primary_email, sorted(list(socials))
 
 
+def _sanitize_website_url(href: str) -> str:
+    """Clean directory/Maps website links, resolving or dropping ad redirects."""
+    cleaned = (href or "").strip()
+    if not cleaned:
+        return ""
+
+    lowered = cleaned.lower()
+    if lowered.startswith("/aclk") or "googleadservices.com" in lowered or "google.com/aclk" in lowered:
+        parsed = urllib.parse.urlparse(cleaned)
+        adurl = urllib.parse.parse_qs(parsed.query).get("adurl", [])
+        if adurl:
+            candidate = adurl[0].strip()
+            if candidate.lower().startswith(("http://", "https://")):
+                return candidate
+        return ""
+
+    if not lowered.startswith(("http://", "https://")):
+        return ""
+
+    return cleaned
+
+
 def parse_gmaps(
     html: str, region: str = "US", limit: int | None = None
 ) -> list[dict]:
@@ -132,7 +154,7 @@ def parse_gmaps(
                 or card.select_one('a[data-item-id="authority"]')
             )
             if website_el and website_el.get("href"):
-                website = website_el["href"]
+                website = _sanitize_website_url(website_el["href"])
 
             card_text = card.get_text(separator=" ")
             phone = _extract_phone_from_soup(card, card_text)

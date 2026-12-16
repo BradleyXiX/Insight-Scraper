@@ -121,3 +121,33 @@ def test_fixtures_are_minimal_synthetic_and_scrubbed():
             re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text) is None
         ), f"{fixture_path} contains an IPv4 address"
 
+
+def test_gmaps_filters_relative_aclk_ad_links_and_unwraps_adurl():
+    html = """
+    <div role="feed">
+      <div>
+        <div role="article" aria-label="Ad No Dest">
+          <div class="fontHeadlineSmall">Ad No Dest</div>
+          <a data-value="Website" href="/aclk?sa=L&amp;adurl&amp;ctype=99">Website</a>
+        </div>
+      </div>
+      <div>
+        <div role="article" aria-label="Ad With Dest">
+          <div class="fontHeadlineSmall">Ad With Dest</div>
+          <a data-value="Website" href="/aclk?sa=L&amp;adurl=https%3A%2F%2Freal-solar.co.ke%2F">Website</a>
+        </div>
+      </div>
+      <div>
+        <div role="article" aria-label="Organic Biz">
+          <div class="fontHeadlineSmall">Organic Biz</div>
+          <a data-value="Website" href="https://organic-biz.co.ke/">Website</a>
+        </div>
+      </div>
+    </div>
+    """
+    leads = parsers.parse_gmaps(html, region="KE")
+    assert len(leads) == 3
+    assert leads[0]["Website"] == ""
+    assert leads[1]["Website"] == "https://real-solar.co.ke/"
+    assert leads[2]["Website"] == "https://organic-biz.co.ke/"
+

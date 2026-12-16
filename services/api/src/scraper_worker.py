@@ -283,109 +283,112 @@ async def _audit_website_signal(browser, target_url: str) -> dict:
     email = ""
     socials = []
     business_name = ""
-
-    page = await context.new_page()
-    start_time = time.perf_counter()
     html = ""
-    
+
     try:
-        response = await page.goto(target_url, wait_until="domcontentloaded", timeout=16000)
+        page = await context.new_page()
+        start_time = time.perf_counter()
+
         try:
-            await page.wait_for_load_state("load", timeout=4000)
-        except Exception:
-            pass
+            await page.goto(target_url, wait_until="domcontentloaded", timeout=16000)
+            try:
+                await page.wait_for_load_state("load", timeout=4000)
+            except Exception:
+                pass
 
-        end_time = time.perf_counter()
-        wall_clock_ms = int((end_time - start_time) * 1000)
+            end_time = time.perf_counter()
+            wall_clock_ms = int((end_time - start_time) * 1000)
 
-        # 1. Navigation Timing API
-        perf_ms = await page.evaluate("""() => {
-            try {
-                const nav = performance.getEntriesByType('navigation')[0];
-                if (nav && nav.loadEventEnd > 0) {
-                    return Math.round(nav.loadEventEnd - nav.startTime);
-                }
-                if (nav && nav.responseEnd > 0) {
-                    return Math.round(nav.responseEnd - nav.startTime);
-                }
-            } catch (e) {}
-            try {
-                if (window.performance && window.performance.timing) {
-                    const t = window.performance.timing;
-                    if (t.loadEventEnd > 0 && t.navigationStart > 0) {
-                        return t.loadEventEnd - t.navigationStart;
+            # 1. Navigation Timing API
+            perf_ms = await page.evaluate("""() => {
+                try {
+                    const nav = performance.getEntriesByType('navigation')[0];
+                    if (nav && nav.loadEventEnd > 0) {
+                        return Math.round(nav.loadEventEnd - nav.startTime);
                     }
-                }
-            } catch (e) {}
-            return null;
-        }""")
+                    if (nav && nav.responseEnd > 0) {
+                        return Math.round(nav.responseEnd - nav.startTime);
+                    }
+                } catch (e) {}
+                try {
+                    if (window.performance && window.performance.timing) {
+                        const t = window.performance.timing;
+                        if (t.loadEventEnd > 0 && t.navigationStart > 0) {
+                            return t.loadEventEnd - t.navigationStart;
+                        }
+                    }
+                } catch (e) {}
+                return null;
+            }""")
 
-        mobile_load_ms = int(perf_ms) if perf_ms and perf_ms > 0 else wall_clock_ms
+            mobile_load_ms = int(perf_ms) if perf_ms and perf_ms > 0 else wall_clock_ms
 
-        # 2. Chatbot Widget Detection
-        has_chatbot = bool(await page.evaluate(CHATBOT_DETECTION_SCRIPT))
+            # 2. Chatbot Widget Detection
+            has_chatbot = bool(await page.evaluate(CHATBOT_DETECTION_SCRIPT))
 
-        html = await page.content()
-    except Exception as e:
-        end_time = time.perf_counter()
-        mobile_load_ms = max(3500, int((end_time - start_time) * 1000))
-        try:
             html = await page.content()
         except Exception:
-            html = ""
+            mobile_load_ms = 0
+            try:
+                html = await page.content()
+            except Exception:
+                html = ""
+        finally:
+            await page.close()
+
+        if html:
+            soup = BeautifulSoup(html, 'html.parser')
+            text = soup.get_text(separator=" ")
+            phone = _extract_phone_from_soup(soup, text)
+            email, socials = _extract_emails_and_socials(soup, text)
+
+            # If email not on homepage, look for a /contact or /about link while context is still open
+            if not email:
+                contact_link = None
+                for a in soup.select('a[href]'):
+                    href = a['href'].lower()
+                    if any(k in href for k in ['contact', 'reach-us', 'about-us', 'get-in-touch']):
+                        candidate = urllib.parse.urljoin(target_url, a['href'])
+                        if candidate.lower().startswith(('http://', 'https://')):
+                            contact_link = candidate
+                            break
+                if contact_link and contact_link != target_url:
+                    c_page = None
+                    try:
+                        c_page = await context.new_page()
+                        await c_page.goto(contact_link, wait_until="domcontentloaded", timeout=8000)
+                        c_html = await c_page.content()
+                        c_soup = BeautifulSoup(c_html, 'html.parser')
+                        c_text = c_soup.get_text(separator=" ")
+                        c_email, c_socials = _extract_emails_and_socials(c_soup, c_text)
+                        if c_email:
+                            email = c_email
+                        if c_socials:
+                            socials = sorted(list(set(socials + c_socials)))
+                        if phone == "Hidden":
+                            c_phone = _extract_phone_from_soup(c_soup, c_text)
+                            if c_phone != "Hidden":
+                                phone = c_phone
+                    except Exception:
+                        pass
+                    finally:
+                        if c_page:
+                            try:
+                                await c_page.close()
+                            except Exception:
+                                pass
+
+            raw_title = ""
+            og_site = soup.select_one('meta[property="og:site_name"]')
+            if og_site and og_site.get('content'):
+                raw_title = og_site['content'].strip()
+            elif soup.title and soup.title.string:
+                raw_title = soup.title.string.strip()
+            business_name = _clean_business_name(raw_title, domain=target_url)
+        else:
+            business_name = _clean_business_name("", domain=target_url)
     finally:
-        await page.close()
         await context.close()
-
-    if html:
-        soup = BeautifulSoup(html, 'html.parser')
-        text = soup.get_text(separator=" ")
-        phone = _extract_phone_from_soup(soup, text)
-        email, socials = _extract_emails_and_socials(soup, text)
-
-        # If email not on homepage, look for a /contact or /about link
-        if not email:
-            contact_link = None
-            for a in soup.select('a[href]'):
-                href = a['href'].lower()
-                if any(k in href for k in ['contact', 'reach-us', 'about-us', 'get-in-touch']):
-                    contact_link = urllib.parse.urljoin(target_url, a['href'])
-                    break
-            if contact_link and contact_link != target_url:
-                c_page = None
-                try:
-                    c_page = await context.new_page()
-                    await c_page.goto(contact_link, wait_until="domcontentloaded", timeout=8000)
-                    c_html = await c_page.content()
-                    c_soup = BeautifulSoup(c_html, 'html.parser')
-                    c_text = c_soup.get_text(separator=" ")
-                    c_email, c_socials = _extract_emails_and_socials(c_soup, c_text)
-                    if c_email:
-                        email = c_email
-                    if c_socials:
-                        socials = sorted(list(set(socials + c_socials)))
-                    if phone == "Hidden":
-                        c_phone = _extract_phone_from_soup(c_soup, c_text)
-                        if c_phone != "Hidden":
-                            phone = c_phone
-                except Exception:
-                    pass
-                finally:
-                    if c_page:
-                        try:
-                            await c_page.close()
-                        except Exception:
-                            pass
-
-        raw_title = ""
-        og_site = soup.select_one('meta[property="og:site_name"]')
-        if og_site and og_site.get('content'):
-            raw_title = og_site['content'].strip()
-        elif soup.title and soup.title.string:
-            raw_title = soup.title.string.strip()
-        business_name = _clean_business_name(raw_title, domain=target_url)
-    else:
-        business_name = _clean_business_name("", domain=target_url)
 
     return {
         "business_name": business_name,
@@ -393,7 +396,8 @@ async def _audit_website_signal(browser, target_url: str) -> dict:
         "email": email,
         "socials": socials,
         "mobile_load_ms": mobile_load_ms,
-        "has_chatbot": has_chatbot
+        "has_chatbot": has_chatbot,
+        "audit_failed": not bool(html),
     }
 
 def select_scraper_route(source: str, region: str) -> str:

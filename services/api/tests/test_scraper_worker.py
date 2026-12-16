@@ -44,3 +44,106 @@ def test_scrape_yellowpages_intl_surfaces_gb_403_and_unsupported_regions():
     for reg in ("CA", "AU", "AE"):
         with pytest.raises(RuntimeError, match="Google Maps"):
             asyncio.run(scraper_worker._scrape_yellowpages_intl(FakePage(), "dentists", reg, 10))
+
+
+def test_audit_website_signal_crawls_contact_page_before_closing_context():
+    class FakePage:
+        def __init__(self, context):
+            self.context = context
+            self.url = ""
+
+        async def goto(self, url, **kwargs):
+            if self.context.closed:
+                raise RuntimeError("TargetClosedError: context already closed")
+            self.url = url
+            return SimpleNamespace(status=200)
+
+        async def wait_for_load_state(self, state, **kwargs):
+            return None
+
+        async def evaluate(self, script):
+            if "performance" in script:
+                return 850
+            return False
+
+        async def content(self):
+            if self.url.endswith("/contact"):
+                return "<html><body><a href='mailto:hello@solar.co.ke'>Email</a></body></html>"
+            return "<html><head><title>Solar Co</title></head><body><a href='/contact'>Contact</a></body></html>"
+
+        async def close(self):
+            return None
+
+    class FakeContext:
+        def __init__(self):
+            self.closed = False
+            self.pages_opened = 0
+
+        async def add_init_script(self, script):
+            return None
+
+        async def route(self, pattern, handler):
+            return None
+
+        async def new_page(self):
+            if self.closed:
+                raise RuntimeError("TargetClosedError: context already closed")
+            self.pages_opened += 1
+            return FakePage(self)
+
+        async def close(self):
+            self.closed = True
+
+    class FakeBrowser:
+        def __init__(self):
+            self.ctx = FakeContext()
+
+        async def new_context(self, **kwargs):
+            return self.ctx
+
+    browser = FakeBrowser()
+    result = asyncio.run(scraper_worker._audit_website_signal(browser, "https://solar.co.ke"))
+    assert browser.ctx.closed is True
+    assert browser.ctx.pages_opened == 2
+    assert result["email"] == "hello@solar.co.ke"
+    assert result["mobile_load_ms"] == 850
+    assert result["audit_failed"] is False
+
+
+def test_audit_website_signal_does_not_fabricate_load_time_on_failure():
+    class FailingPage:
+        async def goto(self, url, **kwargs):
+            raise TimeoutError("Navigation timeout")
+
+        async def content(self):
+            return ""
+
+        async def close(self):
+            return None
+
+    class FakeContext:
+        def __init__(self):
+            self.closed = False
+
+        async def add_init_script(self, script):
+            return None
+
+        async def route(self, pattern, handler):
+            return None
+
+        async def new_page(self):
+            return FailingPage()
+
+        async def close(self):
+            self.closed = True
+
+    class FakeBrowser:
+        def __init__(self):
+            self.ctx = FakeContext()
+
+        async def new_context(self, **kwargs):
+            return self.ctx
+
+    result = asyncio.run(scraper_worker._audit_website_signal(FakeBrowser(), "https://broken.example"))
+    assert result["mobile_load_ms"] == 0
+    assert result["audit_failed"] is True
