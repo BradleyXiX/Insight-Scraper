@@ -292,3 +292,27 @@ def test_audit_website_signal_marks_failed_even_with_partial_html_or_http_error(
         "http://blocked.example/", err_res["mobile_load_ms"], err_res["has_chatbot"], audit_failed=err_res["audit_failed"]
     )
     assert rank_err == 5
+
+
+def test_is_low_memory_mode_defaults_off_in_dev_and_on_in_production(monkeypatch):
+    monkeypatch.delenv("LOW_MEMORY_MODE", raising=False)
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    assert scraper_worker.is_low_memory_mode() is False
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    assert scraper_worker.is_low_memory_mode() is True
+
+    monkeypatch.setenv("LOW_MEMORY_MODE", "true")
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    assert scraper_worker.is_low_memory_mode() is True
+
+    monkeypatch.setenv("LOW_MEMORY_MODE", "false")
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    assert scraper_worker.is_low_memory_mode() is False
+
+
+def test_chatbot_detection_script_includes_whatsapp_and_messenger_widgets():
+    script = scraper_worker.CHATBOT_DETECTION_SCRIPT
+    assert "wa.me/" in script
+    assert "joinchat" in script
+    assert "fb-customerchat" in script

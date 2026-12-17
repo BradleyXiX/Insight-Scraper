@@ -212,3 +212,15 @@ def test_extract_emails_filters_placeholder_and_platform_emails():
     email2, _ = parsers._extract_emails_and_socials(soup2, soup2.get_text(separator=" "))
     assert email2 == ""
 
+
+def test_is_social_only_url_distinguishes_social_profiles_from_owned_websites():
+    assert parsers.is_social_only_url("https://www.instagram.com/cafekenya/") is True
+    assert parsers.is_social_only_url("https://m.facebook.com/NairobiBakery") is True
+    assert parsers.is_social_only_url("https://linktr.ee/brandname") is True
+    assert parsers.is_social_only_url("https://wa.me/254712345678") is True
+    assert parsers.is_social_only_url("https://www.tiktok.com/@shop") is True
+
+    assert parsers.is_social_only_url("https://about-thyme.com/") is False
+    assert parsers.is_social_only_url("https://ecodeshpower.com/") is False
+    assert parsers.is_social_only_url("") is False
+

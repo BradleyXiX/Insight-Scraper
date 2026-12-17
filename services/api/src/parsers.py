@@ -130,6 +130,38 @@ def _extract_emails_and_socials(
     return primary_email, sorted(list(socials))
 
 
+SOCIAL_ONLY_DOMAINS = (
+    "instagram.com",
+    "facebook.com",
+    "fb.com",
+    "fb.me",
+    "tiktok.com",
+    "twitter.com",
+    "x.com",
+    "linkedin.com",
+    "youtube.com",
+    "youtu.be",
+    "linktr.ee",
+    "linktree.com",
+    "wa.me",
+    "whatsapp.com",
+)
+
+
+def is_social_only_url(url: str) -> bool:
+    """Return True when a URL points to a social/messaging profile rather than an owned website."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return False
+    parsed = urllib.parse.urlparse(cleaned if "://" in cleaned else f"https://{cleaned}")
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host.startswith("m."):
+        host = host[2:]
+    return bool(host and any(host == d or host.endswith(f".{d}") for d in SOCIAL_ONLY_DOMAINS))
+
+
 def _sanitize_website_url(href: str) -> str:
     """Clean directory/Maps website links, resolving or dropping ad redirects."""
     cleaned = (href or "").strip()
