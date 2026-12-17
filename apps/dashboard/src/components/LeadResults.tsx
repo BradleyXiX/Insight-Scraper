@@ -4,10 +4,14 @@ import React, { useState } from "react";
 import { ExternalLink, Bot, Zap, CheckCircle, Mail } from "lucide-react";
 import {
   LeadItem,
+  filterLeads,
   getPitchHook,
   getMobileLoadMs,
   getHasChatbot,
   getPitchRank,
+  getPrimarySocialUrl,
+  getRating,
+  getReviewCount,
   pitchTone,
   sortByPitch,
 } from "@/lib/leads";
@@ -38,6 +42,9 @@ function pitchLabel(pitch: string, rank?: number | null): string {
 
 export function LeadResults({ leads, region, emptyMessage }: LeadResultsProps): React.ReactElement {
   const [selectedLead, setSelectedLead] = useState<LeadItem | null>(null);
+  const [minReviewsOnly, setMinReviewsOnly] = useState(false);
+  const [requireContact, setRequireContact] = useState(false);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
 
   if (leads.length === 0) {
     return (
@@ -48,10 +55,76 @@ export function LeadResults({ leads, region, emptyMessage }: LeadResultsProps): 
     );
   }
 
-  const sortedLeads = sortByPitch(leads);
+  const hasFilters = minReviewsOnly || requireContact || verifiedOnly;
+  const filteredLeads = filterLeads(leads, {
+    minReviews: minReviewsOnly ? 10 : 0,
+    requireContact,
+    verifiedOnly,
+  });
+  const sortedLeads = sortByPitch(filteredLeads);
 
   return (
     <>
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <span className="text-xs font-mono text-foreground/60">
+          Showing {sortedLeads.length} of {leads.length}
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setMinReviewsOnly((prev) => !prev)}
+            className={`px-2.5 py-1 text-xs font-mono border transition-colors cursor-pointer ${
+              minReviewsOnly
+                ? "border-accent text-accent bg-accent-quiet"
+                : "border-border bg-surface text-foreground/70 hover:text-white"
+            }`}
+          >
+            10+ reviews
+          </button>
+          <button
+            type="button"
+            onClick={() => setRequireContact((prev) => !prev)}
+            className={`px-2.5 py-1 text-xs font-mono border transition-colors cursor-pointer ${
+              requireContact
+                ? "border-accent text-accent bg-accent-quiet"
+                : "border-border bg-surface text-foreground/70 hover:text-white"
+            }`}
+          >
+            Has contact
+          </button>
+          <button
+            type="button"
+            onClick={() => setVerifiedOnly((prev) => !prev)}
+            className={`px-2.5 py-1 text-xs font-mono border transition-colors cursor-pointer ${
+              verifiedOnly
+                ? "border-accent text-accent bg-accent-quiet"
+                : "border-border bg-surface text-foreground/70 hover:text-white"
+            }`}
+          >
+            Verified only
+          </button>
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setMinReviewsOnly(false);
+                setRequireContact(false);
+                setVerifiedOnly(false);
+              }}
+              className="px-2.5 py-1 text-xs font-mono border border-border bg-surface text-foreground/60 hover:text-white transition-colors cursor-pointer"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+      </div>
+
+      {sortedLeads.length === 0 ? (
+        <div className="panel p-8 text-center text-foreground/60 font-mono text-sm">
+          No leads match the selected filters.
+        </div>
+      ) : (
+        <>
       <style>{`
         @keyframes leadRowEnter {
           from {
@@ -98,6 +171,9 @@ export function LeadResults({ leads, region, emptyMessage }: LeadResultsProps): 
               const phone = lead.phone || lead["Phone"] || lead.contact || lead["Contact"] || "Hidden";
               const email = lead.email || lead["Email"];
               const website = lead.website || lead["Website"];
+              const socialUrl = getPrimarySocialUrl(lead);
+              const rating = getRating(lead);
+              const reviewCount = getReviewCount(lead);
               const delay = Math.min(index, 12) * 40;
 
               return (
@@ -116,6 +192,13 @@ export function LeadResults({ leads, region, emptyMessage }: LeadResultsProps): 
                       </span>
                       <span className="font-medium text-white">{leadName}</span>
                     </div>
+                    {(rating !== null || reviewCount > 0) && (
+                      <div className="text-xs font-mono text-foreground/60 tabular-nums mt-0.5">
+                        {rating !== null ? `${rating.toFixed(1)} ★` : ""}
+                        {rating !== null && reviewCount > 0 ? " · " : ""}
+                        {reviewCount > 0 ? `${reviewCount.toLocaleString()} reviews` : ""}
+                      </div>
+                    )}
                   </td>
 
                   {/* Contact & Phone */}
@@ -123,6 +206,17 @@ export function LeadResults({ leads, region, emptyMessage }: LeadResultsProps): 
                     <div>{phone}</div>
                     {email && email !== "N/A" && (
                       <div className="text-foreground/60 text-xs truncate max-w-xs">{email}</div>
+                    )}
+                    {socialUrl && (
+                      <a
+                        href={socialUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-foreground/60 hover:text-accent mt-0.5"
+                      >
+                        <span>Social</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                      </a>
                     )}
                   </td>
 
@@ -241,6 +335,9 @@ export function LeadResults({ leads, region, emptyMessage }: LeadResultsProps): 
           const phone = lead.phone || lead["Phone"] || lead.contact || lead["Contact"] || "Hidden";
           const email = lead.email || lead["Email"];
           const website = lead.website || lead["Website"];
+          const socialUrl = getPrimarySocialUrl(lead);
+          const rating = getRating(lead);
+          const reviewCount = getReviewCount(lead);
           const delay = Math.min(index, 12) * 40;
 
           return (
@@ -253,9 +350,18 @@ export function LeadResults({ leads, region, emptyMessage }: LeadResultsProps): 
             >
               {/* Header: Name and Region */}
               <div className="flex items-start justify-between gap-3">
-                <h3 className="font-semibold text-white break-words text-base leading-snug">
-                  {leadName}
-                </h3>
+                <div>
+                  <h3 className="font-semibold text-white break-words text-base leading-snug">
+                    {leadName}
+                  </h3>
+                  {(rating !== null || reviewCount > 0) && (
+                    <div className="text-xs font-mono text-foreground/60 tabular-nums mt-0.5">
+                      {rating !== null ? `${rating.toFixed(1)} ★` : ""}
+                      {rating !== null && reviewCount > 0 ? " · " : ""}
+                      {reviewCount > 0 ? `${reviewCount.toLocaleString()} reviews` : ""}
+                    </div>
+                  )}
+                </div>
                 <span className="text-xs px-2 py-0.5 bg-surface border border-border text-foreground/70 font-mono uppercase shrink-0">
                   {reg}
                 </span>
@@ -267,6 +373,17 @@ export function LeadResults({ leads, region, emptyMessage }: LeadResultsProps): 
                 <div className="text-foreground/90">{phone}</div>
                 {email && email !== "N/A" && (
                   <div className="text-foreground/60 break-all">{email}</div>
+                )}
+                {socialUrl && (
+                  <a
+                    href={socialUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-foreground/60 hover:text-accent pt-0.5"
+                  >
+                    <span>Social</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                  </a>
                 )}
               </div>
 
@@ -369,6 +486,8 @@ export function LeadResults({ leads, region, emptyMessage }: LeadResultsProps): 
           );
         })}
       </ul>
+        </>
+      )}
 
       <EmailDialog
         isOpen={selectedLead !== null}
