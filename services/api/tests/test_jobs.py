@@ -271,3 +271,33 @@ def test_stale_jobs_are_failed_on_restart():
     assert stored is not None
     assert stored.status == "failed"
     assert "attempts" in (stored.error or "")
+
+
+def test_saved_rating_and_review_count_round_trip_through_job_leads(
+    authed_client, local_mode, no_auto_start
+):
+    resp = authed_client.post("/api/scrape?query=dental&region=KE&source=gmaps&limit=5")
+    assert resp.status_code == 202
+    job_id = resp.json()["job"]["id"]
+
+    jobs._save_leads(
+        "test_tenant",
+        job_id,
+        "dental",
+        [
+            {
+                "Business Name": "Dental Studio",
+                "Website": "https://dentalstudio.co.ke",
+                "Phone": "0712345678",
+                "Region": "KE",
+                "Rating": 4.9,
+                "Review_Count": 142,
+            }
+        ],
+    )
+
+    leads_resp = authed_client.get(f"/api/jobs/{job_id}/leads")
+    assert leads_resp.status_code == 200
+    lead = leads_resp.json()["leads"][0]
+    assert lead["rating"] == 4.9
+    assert lead["review_count"] == 142

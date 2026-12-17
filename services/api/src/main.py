@@ -130,6 +130,8 @@ def _serialize_lead(lead: Lead, settings: dict | None = None) -> dict:
         "mobile_load_ms": getattr(lead, "mobile_load_ms", 0) or 0,
         "pitch_hook": getattr(lead, "pitch_hook", "") or "",
         "pitch_rank": getattr(lead, "pitch_rank", None),
+        "rating": getattr(lead, "rating", None),
+        "review_count": int(getattr(lead, "review_count", 0) or 0),
         "email_subject": email_data["subject"],
         "email_body": email_data["body"],
         "created_at": lead.created_at.isoformat() if lead.created_at else None,

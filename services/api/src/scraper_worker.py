@@ -133,7 +133,7 @@ CHATBOT_DETECTION_SCRIPT = """
             if (window[g] !== undefined) return true;
         }
 
-        // 2. DOM selectors for chatbot widget containers, iframes or root tags
+        // 2. DOM selectors for chatbot, WhatsApp, and Messenger widgets
         const selectors = [
             '#intercom-container', 'iframe[name*="intercom"]', 'div[class*="intercom-"]',
             '#drift-widget', 'iframe[title*="Drift"]', 'div[class*="drift-"]',
@@ -148,7 +148,17 @@ CHATBOT_DETECTION_SCRIPT = """
             '[aria-label*="chat" i]',
             '[id*="chat-widget" i]',
             '[class*="chat-widget" i]',
-            'button[aria-haspopup="dialog"][aria-label*="chat" i]'
+            'button[aria-haspopup="dialog"][aria-label*="chat" i]',
+            '#whatsapp-widget', '[id*="whatsapp" i][class*="widget" i]',
+            '[class*="joinchat" i]', '[class*="wa-widget" i]',
+            '[class*="whatsapp-chat" i]', '[class*="wp-whatsapp" i]',
+            '[class*="ht-ctc" i]', '[class*="qlwapp" i]',
+            '[class*="chaty" i]', '[class*="floating-wpp" i]',
+            'iframe[src*="whatsapp"]',
+            'a[href*="wa.me/"]',
+            'a[href*="api.whatsapp.com/send"]',
+            'div.fb-customerchat',
+            'iframe[src*="facebook.com/plugins/customerchat"]'
         ];
         for (const s of selectors) {
             if (document.querySelector(s)) return true;
@@ -160,7 +170,11 @@ CHATBOT_DETECTION_SCRIPT = """
             'widget.intercom.io', 'js.driftt.com', 'code.tidio.co',
             'botpress', 'client.crisp.chat', 'static.zdassets.com',
             'js.hs-scripts.com', 'livechatinc.com', 'embed.tawk.to',
-            'chatwoot', 'kustomerapp.com', 'gorgias.chat'
+            'chatwoot', 'kustomerapp.com', 'gorgias.chat',
+            'smartsupp', 'jivosite', 'olark', 'salesiq.zoho',
+            'chatra', 'landbot', 'manychat', 'voiceflow',
+            'chatbase', 'getbutton.io', 'joinchat', 'elfsight',
+            'xfbml.customerchat'
         ];
         for (const s of scripts) {
             for (const p of patterns) {
@@ -216,6 +230,14 @@ def _calculate_pagespeed_score(load_time_seconds: float) -> int:
     else:
         return max(15, int(45 - min(30, (load_time_seconds - 5.5) * 5)))
 
+def is_low_memory_mode() -> bool:
+    """Default to low-memory asset blocking only in production unless explicitly set."""
+    explicit = os.getenv("LOW_MEMORY_MODE", "").strip().lower()
+    if explicit:
+        return explicit in ("true", "1", "yes", "on")
+    return os.getenv("ENVIRONMENT", "development").strip().lower() == "production"
+
+
 def compute_pitch(
     website: str | None,
     mobile_load_ms: int,
@@ -257,7 +279,7 @@ async def _audit_website_signal(browser, target_url: str) -> dict:
     await context.add_init_script(STEALTH_INIT_SCRIPT)
 
     # Low-memory optimization: Abort heavy media, videos, and fonts to conserve memory in constrained environments
-    if os.getenv("LOW_MEMORY_MODE", "true").lower() in ("true", "1", "yes"):
+    if is_low_memory_mode():
         async def _block_heavy_resources(route):
             if route.request.resource_type in ("image", "media", "font"):
                 await route.abort()
@@ -750,7 +772,7 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
             raw_candidates = await _scrape_google_maps(page, query, region, limit)
 
         # Deep Signal Inspection on Prospect Websites with bounded concurrency
-        low_mem = os.getenv("LOW_MEMORY_MODE", "true").lower() in ("true", "1", "yes")
+        low_mem = is_low_memory_mode()
         default_conc = 2 if low_mem else 3
         audit_concurrency = max(1, int(os.getenv("AUDIT_CONCURRENCY", str(default_conc))))
         audit_sem = asyncio.Semaphore(audit_concurrency)
@@ -759,10 +781,15 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
             website = cand.get("Website", "").strip()
             phone = cand.get("Phone", "Hidden")
             email = cand.get("Email", "")
-            socials = cand.get("Socials", [])
+            socials = list(cand.get("Socials", []) or [])
             has_chatbot = False
             mobile_load_ms = 0
             audit_failed = False
+
+            if website and parsers.is_social_only_url(website):
+                if website not in socials:
+                    socials.append(website)
+                website = ""
 
             if website:
                 async with audit_sem:
@@ -807,6 +834,8 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
                 "Email/Socials": email_socials_str,
                 "Website": website,
                 "Region": region,
+                "Rating": cand.get("Rating"),
+                "Review_Count": int(cand.get("Review_Count", 0) or 0),
                 "Has_Chatbot_Widget": has_chatbot,
                 "Mobile_Load_Ms": mobile_load_ms,
                 "Mobile Load Time": f"{mobile_load_ms / 1000.0:.2f}s" if mobile_load_ms > 0 else "N/A",

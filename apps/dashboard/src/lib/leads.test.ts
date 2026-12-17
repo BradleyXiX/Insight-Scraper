@@ -4,6 +4,7 @@ import {
   SPEED_PITCH, RAG_PITCH, QUALIFIED_PITCH,
   getMobileLoadMs, getHasChatbot, getPitchHook, pitchTone, computeKpis, toCsv, toJson,
   evidence, normalizeWhatsappPhone, getWhatsappPitch, getWhatsappUrl,
+  getRating, getReviewCount, getPrimarySocialUrl, filterLeads,
 } from "./leads.ts";
 
 test("load of exactly 3000ms is not slow", () => {
@@ -130,6 +131,8 @@ test("csv includes the email columns in order", () => {
     "found_at",
     "whatsapp_pitch",
     "whatsapp_url",
+    "rating",
+    "review_count",
   ]
     .map((h) => `"${h}"`)
     .join(",");
@@ -194,6 +197,9 @@ test("normalizeWhatsappPhone handles KE, US/CA, international, and rejects maske
   assert.equal(normalizeWhatsappPhone("+254 703 966 756", "KE"), "254703966756");
   assert.equal(normalizeWhatsappPhone("(512) 555-0142", "US"), "15125550142");
   assert.equal(normalizeWhatsappPhone("416-555-0199", "CA"), "14165550199");
+  assert.equal(normalizeWhatsappPhone("07700 900123", "GB"), "447700900123");
+  assert.equal(normalizeWhatsappPhone("0412 345 678", "AU"), "61412345678");
+  assert.equal(normalizeWhatsappPhone("050 123 4567", "AE"), "971501234567");
   assert.equal(normalizeWhatsappPhone("512-***-0142", "US"), null);
   assert.equal(normalizeWhatsappPhone("+254 7XX XXX 756", "KE"), null);
   assert.equal(normalizeWhatsappPhone("N/A", "KE"), null);
@@ -302,4 +308,54 @@ test("csv appends properly escaped whatsapp_pitch and whatsapp_url columns", () 
   );
   assert.ok(csv.includes('"Hi ""Nairobi Dental"",\nYour site took 4.5s."'));
   assert.ok(csv.includes('"https://wa.me/254703966756?text='));
+});
+
+test("rating, review count, social URL, and prospect filters behave accurately", () => {
+  assert.equal(getRating({ rating: 4.54 }), 4.5);
+  assert.equal(getRating({ Rating: 0 }), null);
+  assert.equal(getReviewCount({ review_count: 142 }), 142);
+  assert.equal(getPrimarySocialUrl({ socials: "https://instagram.com/shop, https://fb.com/shop" }), "https://instagram.com/shop");
+  assert.equal(getPrimarySocialUrl({ socials: "N/A" }), null);
+
+  const leads = [
+    {
+      business_name: "Thriving Clinic",
+      phone: "0700111222",
+      website: "https://thriving.co.ke",
+      mobile_load_ms: 4200,
+      pitch_rank: 1,
+      rating: 4.8,
+      review_count: 85,
+    },
+    {
+      business_name: "Unreachable Place",
+      phone: "Hidden",
+      email: "",
+      website: "http://unreachable.co.ke",
+      mobile_load_ms: 0,
+      pitch_rank: 5,
+      pitch_hook: "Site could not be reached during audit — verify manually before pitching.",
+      review_count: 12,
+    },
+    {
+      business_name: "New Shop",
+      phone: "0700333444",
+      website: "https://newshop.co.ke",
+      mobile_load_ms: 1200,
+      pitch_rank: 3,
+      review_count: 3,
+    },
+  ];
+
+  assert.equal(filterLeads(leads, { minReviews: 10 }).length, 2);
+  assert.equal(filterLeads(leads, { requireContact: true }).length, 2);
+  assert.equal(filterLeads(leads, { verifiedOnly: true }).length, 2);
+  assert.equal(
+    filterLeads(leads, { minReviews: 10, requireContact: true, verifiedOnly: true }).map((l) => l.business_name)[0],
+    "Thriving Clinic",
+  );
+
+  const unreachableWa = getWhatsappPitch(leads[1]);
+  assert.ok(!unreachableWa.toLowerCase().includes("technical setup looks solid"));
+  assert.ok(unreachableWa.toLowerCase().includes("couldn't complete a full check"));
 });

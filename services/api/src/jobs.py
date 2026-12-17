@@ -279,6 +279,10 @@ def _save_leads(
             if lead.get("Email/Socials") and lead.get("Email/Socials") != "N/A":
                 contact_val = f"{contact_val} | {lead['Email/Socials']}"
 
+            raw_rating = lead.get("Rating") if lead.get("Rating") is not None else lead.get("rating")
+            rating_val = float(raw_rating) if raw_rating is not None else None
+            review_count_val = int(lead.get("Review_Count") or lead.get("review_count") or 0)
+
             db.add(
                 Lead(
                     tenant_id=tenant_id,
@@ -295,6 +299,8 @@ def _save_leads(
                     mobile_load_ms=int(lead.get("Mobile_Load_Ms", 0) or 0),
                     pitch_hook=lead.get("Pitch_Hook", ""),
                     pitch_rank=lead.get("Pitch_Rank") or lead.get("pitch_rank"),
+                    rating=rating_val,
+                    review_count=review_count_val,
                 )
             )
             inserted += 1

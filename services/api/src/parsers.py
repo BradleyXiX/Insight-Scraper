@@ -130,6 +130,38 @@ def _extract_emails_and_socials(
     return primary_email, sorted(list(socials))
 
 
+SOCIAL_ONLY_DOMAINS = (
+    "instagram.com",
+    "facebook.com",
+    "fb.com",
+    "fb.me",
+    "tiktok.com",
+    "twitter.com",
+    "x.com",
+    "linkedin.com",
+    "youtube.com",
+    "youtu.be",
+    "linktr.ee",
+    "linktree.com",
+    "wa.me",
+    "whatsapp.com",
+)
+
+
+def is_social_only_url(url: str) -> bool:
+    """Return True when a URL points to a social/messaging profile rather than an owned website."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return False
+    parsed = urllib.parse.urlparse(cleaned if "://" in cleaned else f"https://{cleaned}")
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host.startswith("m."):
+        host = host[2:]
+    return bool(host and any(host == d or host.endswith(f".{d}") for d in SOCIAL_ONLY_DOMAINS))
+
+
 def _sanitize_website_url(href: str) -> str:
     """Clean directory/Maps website links, resolving or dropping ad redirects."""
     cleaned = (href or "").strip()
@@ -150,6 +182,59 @@ def _sanitize_website_url(href: str) -> str:
         return ""
 
     return cleaned
+
+
+def _extract_gmaps_rating_and_reviews(card: BeautifulSoup) -> tuple[float | None, int]:
+    """Extract star rating and review count from a Google Maps result card."""
+    rating: float | None = None
+    review_count = 0
+
+    for img in card.select('[role="img"][aria-label]'):
+        label = (img.get("aria-label") or "").strip()
+        if "star" not in label.lower():
+            continue
+        match = re.search(
+            r"(\d+(?:\.\d+)?)\s*stars?(?:\s+([\d,]+)\s*reviews?)?",
+            label,
+            re.IGNORECASE,
+        )
+        if match:
+            try:
+                parsed_rating = round(float(match.group(1)), 1)
+                if 0.0 < parsed_rating <= 5.0:
+                    rating = parsed_rating
+            except ValueError:
+                pass
+            if match.group(2):
+                try:
+                    parsed_reviews = int(match.group(2).replace(",", ""))
+                    if parsed_reviews >= 0:
+                        review_count = parsed_reviews
+                except ValueError:
+                    pass
+            break
+
+    if rating is None:
+        rating_el = card.select_one("span.MW4etd")
+        if rating_el:
+            try:
+                parsed_rating = round(float(rating_el.get_text(strip=True)), 1)
+                if 0.0 < parsed_rating <= 5.0:
+                    rating = parsed_rating
+            except ValueError:
+                pass
+
+    if review_count == 0:
+        reviews_el = card.select_one("span.UY7F9")
+        if reviews_el:
+            digits = re.sub(r"[^\d]", "", reviews_el.get_text(strip=True))
+            if digits:
+                try:
+                    review_count = max(0, int(digits))
+                except ValueError:
+                    pass
+
+    return rating, review_count
 
 
 def parse_gmaps(
@@ -198,6 +283,7 @@ def parse_gmaps(
 
             card_text = card.get_text(separator=" ")
             phone = _extract_phone_from_soup(card, card_text)
+            rating, review_count = _extract_gmaps_rating_and_reviews(card)
 
             leads.append(
                 {
@@ -205,6 +291,8 @@ def parse_gmaps(
                     "Phone": phone,
                     "Website": website,
                     "Place_URL": place_url,
+                    "Rating": rating,
+                    "Review_Count": review_count,
                     "Email": "",
                     "Socials": [],
                     "Has_Chatbot_Widget": False,

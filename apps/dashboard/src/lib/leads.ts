@@ -30,6 +30,10 @@ export interface LeadItem {
   pitch_rank?: number | null;
   "Pitch_Rank"?: number | null;
   pitchRank?: number | null;
+  rating?: number | null;
+  "Rating"?: number | null;
+  review_count?: number;
+  "Review_Count"?: number;
   email_subject?: string;
   "Email_Subject"?: string;
   emailSubject?: string;
@@ -100,12 +104,74 @@ export function getPitchRank(lead: LeadItem): number | null {
 
 export const pitchRank = getPitchRank;
 
+export function getRating(lead: LeadItem): number | null {
+  const raw = lead.rating ?? lead["Rating"];
+  if (raw === undefined || raw === null) return null;
+  const val = Number(raw);
+  return Number.isFinite(val) && val > 0 ? Number(val.toFixed(1)) : null;
+}
+
+export function getReviewCount(lead: LeadItem): number {
+  const raw = lead.review_count ?? lead["Review_Count"];
+  if (raw === undefined || raw === null) return 0;
+  const val = Number(raw);
+  return Number.isFinite(val) && val >= 0 ? Math.trunc(val) : 0;
+}
+
+export function getPrimarySocialUrl(lead: LeadItem): string | null {
+  const raw = (lead.socials || lead["Socials"] || "").trim();
+  if (!raw || raw.toUpperCase() === "N/A") return null;
+  for (const part of raw.split(/[\s,]+/)) {
+    const cleaned = part.trim();
+    if (/^https?:\/\//i.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return null;
+}
+
+export interface LeadFilterOptions {
+  minReviews?: number;
+  requireContact?: boolean;
+  verifiedOnly?: boolean;
+}
+
+const EMPTY_CONTACT_VALUES = new Set(["", "n/a", "na", "hidden", "none", "null", "unknown"]);
+
+export function filterLeads(leads: LeadItem[], options: LeadFilterOptions): LeadItem[] {
+  const minReviews = options.minReviews ?? 0;
+  return leads.filter((lead) => {
+    if (minReviews > 0 && getReviewCount(lead) < minReviews) {
+      return false;
+    }
+    if (options.requireContact) {
+      const phone = (lead.phone || lead["Phone"] || lead.contact || lead["Contact"] || "")
+        .trim()
+        .toLowerCase();
+      const email = (lead.email || lead["Email"] || "").trim().toLowerCase();
+      if (EMPTY_CONTACT_VALUES.has(phone) && EMPTY_CONTACT_VALUES.has(email)) {
+        return false;
+      }
+    }
+    if (options.verifiedOnly) {
+      const pitch = getPitchHook(lead).toLowerCase();
+      const rank = getPitchRank(lead);
+      const website = (lead.website || lead["Website"] || "").trim();
+      const loadMs = getMobileLoadMs(lead);
+      if (pitch.includes("could not be reached") || (rank === 5 && Boolean(website) && loadMs <= 0)) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
 export function sortByPitch(leads: LeadItem[]): LeadItem[] {
   return [...leads].sort((a, b) => {
     const rankA = getPitchRank(a);
     const rankB = getPitchRank(b);
 
-    if (rankA === null && rankB === null) return 0;
+    if (rankA === null && rankB === null) return getReviewCount(b) - getReviewCount(a);
     if (rankA === null) return 1;
     if (rankB === null) return -1;
 
@@ -115,7 +181,11 @@ export function sortByPitch(leads: LeadItem[]): LeadItem[] {
 
     const loadA = getMobileLoadMs(a);
     const loadB = getMobileLoadMs(b);
-    return loadB - loadA;
+    if (loadB !== loadA) {
+      return loadB - loadA;
+    }
+
+    return getReviewCount(b) - getReviewCount(a);
   });
 }
 
@@ -226,6 +296,18 @@ export function normalizeWhatsappPhone(phone: string, region: string = "KE"): st
     return `1${digits}`;
   }
 
+  if (regionCode === "GB" && digits.length === 11 && digits.startsWith("07")) {
+    return `44${digits.slice(1)}`;
+  }
+
+  if (regionCode === "AU" && digits.length === 10 && digits.startsWith("04")) {
+    return `61${digits.slice(1)}`;
+  }
+
+  if (regionCode === "AE" && digits.length === 10 && digits.startsWith("05")) {
+    return `971${digits.slice(1)}`;
+  }
+
   return digits.length >= 10 && digits.length <= 15 ? digits : null;
 }
 
@@ -244,6 +326,7 @@ export function getWhatsappPitch(lead: LeadItem): string {
   const website = (lead.website || lead["Website"] || "").trim();
   const domain = extractDomain(website);
   const mobileLoadMs = getMobileLoadMs(lead);
+  const pitchHook = getPitchHook(lead);
 
   if (rank === 1 && mobileLoadMs <= 0) {
     rank = 5;
@@ -263,6 +346,12 @@ export function getWhatsappPitch(lead: LeadItem): string {
   }
   if (rank === 4) {
     return `${greeting} I found ${businessName || "your business"} in a local directory, but didn't see a dedicated website. Are you looking to launch a site to capture more local search leads?`;
+  }
+  const unreachable =
+    pitchHook.toLowerCase().includes("could not be reached") ||
+    (Boolean(website) && mobileLoadMs <= 0);
+  if (unreachable) {
+    return `${greeting} I tried checking ${domain || "your website"} on mobile recently and couldn't complete a full check. Are you currently looking at site speed or automated inquiry capture?`;
   }
   return `${greeting} I reviewed ${domain || "your website"} and the technical setup looks solid. Are you currently working on local search visibility to bring in more inbound inquiries?`;
 }
@@ -321,6 +410,8 @@ export function toCsv(leads: LeadItem[], fallback: { region: string; query: stri
     "found_at",
     "whatsapp_pitch",
     "whatsapp_url",
+    "rating",
+    "review_count",
   ];
 
   const sorted = sortByPitch(leads);
@@ -338,6 +429,8 @@ export function toCsv(leads: LeadItem[], fallback: { region: string; query: stri
     const createdAt = lead.created_at || new Date().toISOString();
     const whatsappPitch = getWhatsappPitch(lead);
     const whatsappUrl = getWhatsappUrl(lead) ?? "";
+    const rating = getRating(lead) ?? "";
+    const reviewCount = getReviewCount(lead);
 
     return [
       name,
@@ -353,6 +446,8 @@ export function toCsv(leads: LeadItem[], fallback: { region: string; query: stri
       createdAt,
       whatsappPitch,
       whatsappUrl,
+      rating,
+      reviewCount,
     ]
       .map((field) => `"${String(field ?? "").replace(/"/g, '""')}"`)
       .join(",");
@@ -389,6 +484,8 @@ export function toJson(leads: LeadItem[], fallback: { region: string; query: str
     mobile_load_ms: getMobileLoadMs(lead),
     whatsapp_pitch: getWhatsappPitch(lead),
     whatsapp_url: getWhatsappUrl(lead),
+    rating: getRating(lead),
+    review_count: getReviewCount(lead),
   }));
 
   return JSON.stringify(records, null, 2);

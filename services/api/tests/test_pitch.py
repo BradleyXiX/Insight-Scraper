@@ -252,6 +252,9 @@ def test_get_leads_attaches_email_fields(authed_client, local_mode):
         ("(512) 555-0142", "US", "15125550142"),
         ("416-555-0199", "CA", "14165550199"),
         ("+44 20 7946 0991", "GB", "442079460991"),
+        ("07700 900123", "GB", "447700900123"),
+        ("0412 345 678", "AU", "61412345678"),
+        ("050 123 4567", "AE", "971501234567"),
         ("254703966756", "KE", "254703966756"),
         ("512-***-0142", "US", None),
         ("+254 7XX XXX 756", "KE", None),
@@ -355,4 +358,22 @@ def test_unreachable_rank_five_lead_does_not_claim_healthy_foundation(sample_set
     assert res["body"].strip().endswith(
         "If this is not relevant, tell me and I will not follow up."
     )
+
+
+def test_whatsapp_pitch_unreachable_rank_five_avoids_solid_setup_claim(sample_settings):
+    lead = {
+        "business_name": "Nairobi Street Kitchen",
+        "website": "http://www.nairobistreetkitchen.com/",
+        "mobile_load_ms": 0,
+        "pitch_rank": 5,
+        "pitch_hook": "Site could not be reached during audit — verify manually before pitching.",
+        "phone": "0707800800",
+        "region": "KE",
+    }
+    res = build_whatsapp_pitch(lead, sample_settings)
+    msg = res["message"] or ""
+    assert "technical setup looks solid" not in msg.lower()
+    assert "couldn't complete a full check" in msg.lower()
+    assert len(msg.split()) < 75
+    assert (res["whatsapp_url"] or "").startswith("https://wa.me/254707800800?text=")
 
