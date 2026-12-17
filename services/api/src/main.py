@@ -192,6 +192,41 @@ async def create_scrape_batch(
     }
 
 
+@app.get("/api/batches/{batch_id}/leads")
+async def get_scrape_batch_leads(
+    batch_id: str,
+    tenant_id: str = Depends(verify_clerk_token),
+):
+    result = jobs.leads_for_batch(tenant_id, batch_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Batch not found")
+
+    batch_jobs, leads = result
+    with tenant_session(tenant_id) as db:
+        settings = db.get(WorkspaceSettings, tenant_id)
+        settings_dict = _settings_dict(settings)
+
+    return {
+        "batch_id": batch_id,
+        "jobs": [jobs.serialize_job(job) for job in batch_jobs],
+        "leads": [_serialize_lead(lead, settings_dict) for lead in leads],
+    }
+
+
+@app.post("/api/batches/{batch_id}/cancel")
+async def cancel_scrape_batch(
+    batch_id: str,
+    tenant_id: str = Depends(verify_clerk_token),
+):
+    batch_jobs = jobs.cancel_batch(tenant_id, batch_id)
+    if batch_jobs is None:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    return {
+        "batch_id": batch_id,
+        "jobs": [jobs.serialize_job(job) for job in batch_jobs],
+    }
+
+
 @app.get("/api/jobs")
 async def list_scrape_jobs(
     limit: int = Query(default=20, ge=1, le=100),

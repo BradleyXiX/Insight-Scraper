@@ -156,6 +156,50 @@ def leads_for_job(tenant_id: str, job_id: str) -> list[Lead] | None:
         )
 
 
+def leads_for_batch(tenant_id: str, batch_id: str) -> tuple[list[ScrapeJob], list[Lead]] | None:
+    with tenant_session(tenant_id) as db:
+        batch_jobs = (
+            db.query(ScrapeJob)
+            .filter(ScrapeJob.tenant_id == tenant_id, ScrapeJob.batch_id == batch_id)
+            .order_by(ScrapeJob.created_at.asc())
+            .all()
+        )
+        if not batch_jobs:
+            return None
+        job_ids = [j.id for j in batch_jobs]
+        leads = (
+            db.query(Lead)
+            .filter(Lead.tenant_id == tenant_id, Lead.job_id.in_(job_ids))
+            .order_by(Lead.id.asc())
+            .all()
+        )
+        return batch_jobs, leads
+
+
+def cancel_batch(tenant_id: str, batch_id: str) -> list[ScrapeJob] | None:
+    with tenant_session(tenant_id) as db:
+        batch_jobs = (
+            db.query(ScrapeJob)
+            .filter(ScrapeJob.tenant_id == tenant_id, ScrapeJob.batch_id == batch_id)
+            .order_by(ScrapeJob.created_at.asc())
+            .all()
+        )
+        if not batch_jobs:
+            return None
+        active_ids = [j.id for j in batch_jobs if j.status not in TERMINAL_STATUSES]
+
+    for jid in active_ids:
+        request_cancel(tenant_id, jid)
+
+    with tenant_session(tenant_id) as db:
+        return (
+            db.query(ScrapeJob)
+            .filter(ScrapeJob.tenant_id == tenant_id, ScrapeJob.batch_id == batch_id)
+            .order_by(ScrapeJob.created_at.asc())
+            .all()
+        )
+
+
 def request_cancel(tenant_id: str, job_id: str) -> ScrapeJob | None:
     """Mark a job cancelled and terminate its worker when one is running."""
     with tenant_session(tenant_id) as db:

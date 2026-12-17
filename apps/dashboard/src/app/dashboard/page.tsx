@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Search, Download, AlertCircle, Play, ChevronDown, FileJson } from "lucide-react";
 import { useAppAuth } from "@/lib/app-auth";
 import {
   DEFAULT_SETTINGS,
   DEFAULT_SOURCE_INFO,
+  getBatchLeads,
   getJob,
   getJobLeads,
   getSettings,
@@ -100,6 +101,10 @@ export default function DashboardPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [activeTab, setActiveTab] = useState<"single" | "batch">("single");
+  const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
+  const [viewingAllBatch, setViewingAllBatch] = useState(false);
+  const [batchHasActive, setBatchHasActive] = useState(false);
+  const batchLoadSignatureRef = useRef<string>("");
 
   const loadLeads = useCallback(
     async (jobId: string) => {
@@ -116,6 +121,114 @@ export default function DashboardPage() {
       }
     },
     [getToken],
+  );
+
+  const loadBatchLeads = useCallback(
+    async (batchId: string) => {
+      try {
+        const response = await getBatchLeads(getToken, batchId);
+        if (!response.ok) {
+          setLoadError(await readFailure(response));
+          return;
+        }
+        const payload: { leads?: LeadItem[] } = await response.json();
+        setLeads(Array.isArray(payload.leads) ? payload.leads : []);
+      } catch {
+        setLoadError(NETWORK_FAILURE);
+      }
+    },
+    [getToken],
+  );
+
+  const handleViewAllBatch = useCallback(
+    (batchId: string, batchJobs: ScrapeJob[]) => {
+      setViewingAllBatch(true);
+      setActiveBatchId(batchId);
+      setJob(null);
+      setActiveJobId(null);
+      setBatchHasActive(batchJobs.some((j) => isActiveJob(j)));
+      const totalLeads = batchJobs.reduce((sum, j) => sum + (j.result_count || 0), 0);
+      batchLoadSignatureRef.current = `${batchId}:all:${totalLeads}`;
+      if (totalLeads > 0) {
+        void loadBatchLeads(batchId);
+      } else {
+        setLeads([]);
+      }
+    },
+    [loadBatchLeads],
+  );
+
+  const selectedJobId = job?.id;
+
+  const handleBatchUpdate = useCallback(
+    (batchId: string, batchJobs: ScrapeJob[]) => {
+      const hasActive = batchJobs.some((j) => isActiveJob(j));
+      if (batchId === activeBatchId) {
+        setBatchHasActive(hasActive);
+      }
+
+      if (viewingAllBatch && batchId === activeBatchId) {
+        const totalLeads = batchJobs.reduce((sum, j) => sum + (j.result_count || 0), 0);
+        const sig = `${batchId}:all:${totalLeads}`;
+        if (sig !== batchLoadSignatureRef.current) {
+          batchLoadSignatureRef.current = sig;
+          if (totalLeads > 0) {
+            void loadBatchLeads(batchId);
+          } else {
+            setLeads([]);
+          }
+        }
+        return;
+      }
+
+      if (!viewingAllBatch && selectedJobId) {
+        const updated = batchJobs.find((j) => j.id === selectedJobId);
+        if (!updated) return;
+        const sig = `${batchId}:job:${updated.id}:${updated.status}:${updated.result_count}`;
+        if (sig !== batchLoadSignatureRef.current) {
+          batchLoadSignatureRef.current = sig;
+          setJob(updated);
+          setScrapeState(stateForJob(updated));
+          if (updated.status === "succeeded" || updated.status === "empty") {
+            void loadLeads(updated.id);
+          }
+        }
+      }
+    },
+    [activeBatchId, viewingAllBatch, selectedJobId, loadBatchLeads, loadLeads],
+  );
+
+  const handleExportBatch = useCallback(
+    async (batchId: string, format: "csv" | "json") => {
+      try {
+        const response = await getBatchLeads(getToken, batchId);
+        if (!response.ok) {
+          setLoadError(await readFailure(response));
+          return;
+        }
+        const payload: { leads?: LeadItem[] } = await response.json();
+        const batchLeads = Array.isArray(payload.leads) ? payload.leads : [];
+        if (batchLeads.length === 0) return;
+
+        const target = { query: "batch", region, id: batchId };
+        if (format === "csv") {
+          downloadFile(
+            `${exportBaseName(target)}.csv`,
+            toCsv(batchLeads, { region, query: "batch" }),
+            "text/csv;charset=utf-8;",
+          );
+        } else {
+          downloadFile(
+            `${exportBaseName(target)}.json`,
+            toJson(batchLeads, { region, query: "batch" }),
+            "application/json;charset=utf-8;",
+          );
+        }
+      } catch {
+        setLoadError(NETWORK_FAILURE);
+      }
+    },
+    [getToken, region],
   );
 
   /** Restore defaults and the most recent run after a refresh. */
@@ -514,16 +627,27 @@ export default function DashboardPage() {
         </div>
       ) : (
         <BatchPanel
-          selectedJobId={job?.id}
+          selectedJobId={viewingAllBatch ? null : job?.id}
+          viewingAllBatch={viewingAllBatch}
+          sourceMap={sourceMap}
+          onViewAllBatch={handleViewAllBatch}
+          onBatchUpdate={handleBatchUpdate}
+          onExportBatchCsv={(id) => void handleExportBatch(id, "csv")}
+          onExportBatchJson={(id) => void handleExportBatch(id, "json")}
           onSelectJob={(selectedJob) => {
+            setViewingAllBatch(false);
+            setActiveBatchId(selectedJob.batch_id ?? null);
             setJob(selectedJob);
             setQuery(selectedJob.query);
             setRegion(selectedJob.region);
             setSource(selectedJob.source);
             setLimit(selectedJob.limit);
             setScrapeState(stateForJob(selectedJob));
+            batchLoadSignatureRef.current = `${selectedJob.batch_id ?? ""}:job:${selectedJob.id}:${selectedJob.status}:${selectedJob.result_count}`;
             if (selectedJob.status === "succeeded" || selectedJob.status === "empty") {
               void loadLeads(selectedJob.id);
+            } else {
+              setLeads([]);
             }
           }}
         />
@@ -538,18 +662,28 @@ export default function DashboardPage() {
             <span className="px-2 py-0.5 text-xs font-mono bg-surface border border-border text-foreground/70">
               {leads.length} shown
             </span>
-            {job && (
+            {viewingAllBatch && activeBatchId ? (
+              <span className="text-xs font-mono text-foreground/60">
+                all batch leads
+              </span>
+            ) : job ? (
               <span className="text-xs font-mono text-foreground/60">
                 {job.query} · {job.region} · {job.source}
               </span>
-            )}
+            ) : null}
           </div>
         </div>
 
         <LeadResults
           leads={leads}
           region={job?.region ?? region}
-          emptyMessage={emptyLeadsMessage(scrapeState, Boolean(job))}
+          emptyMessage={
+            viewingAllBatch
+              ? batchHasActive
+                ? "Batch running. Leads appear here automatically as jobs finish."
+                : "This batch finished with no leads."
+              : emptyLeadsMessage(scrapeState, Boolean(job))
+          }
         />
       </div>
     </div>

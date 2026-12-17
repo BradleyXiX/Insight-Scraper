@@ -202,37 +202,8 @@ def _extract_phone_from_soup(soup: BeautifulSoup, text: str) -> str:
     return "Hidden"
 
 def _extract_emails_and_socials(soup: BeautifulSoup, text: str) -> tuple[str, list[str]]:
-    """Extracts email addresses and social media profile URLs."""
-    emails = set()
-    
-    # 1. Mailto links
-    for a in soup.select('a[href^="mailto:"]'):
-        href = a['href'].replace('mailto:', '').split('?')[0].strip()
-        if href and '@' in href:
-            emails.add(href.lower())
-            
-    # 2. Text regex
-    email_pattern = r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,7}\b'
-    for match in re.findall(email_pattern, text):
-        clean_email = match.lower()
-        if not re.search(r'\.(png|jpg|jpeg|gif|webp|svg|css|js|woff|woff2)$', clean_email) and 'example.com' not in clean_email and 'sentry.io' not in clean_email:
-            emails.add(clean_email)
-            
-    # 3. Socials
-    social_domains = [
-        "facebook.com", "instagram.com", "linkedin.com", 
-        "twitter.com", "x.com", "youtube.com", "tiktok.com"
-    ]
-    socials = set()
-    for a in soup.select('a[href]'):
-        href = a['href'].strip()
-        for domain in social_domains:
-            if domain in href:
-                if not any(skip in href for skip in ['sharer', 'share', 'intent/tweet', 'shareArticle', 'policy', 'terms']):
-                    socials.add(href)
-                    
-    primary_email = sorted(list(emails))[0] if emails else ""
-    return primary_email, sorted(list(socials))
+    """Extracts email addresses and social media profile URLs via shared parser."""
+    return parsers._extract_emails_and_socials(soup, text)
 
 def _calculate_pagespeed_score(load_time_seconds: float) -> int:
     """Approximates Google PageSpeed / Lighthouse performance score (0-100)."""
@@ -245,9 +216,26 @@ def _calculate_pagespeed_score(load_time_seconds: float) -> int:
     else:
         return max(15, int(45 - min(30, (load_time_seconds - 5.5) * 5)))
 
-def _get_pitch_hook(website: str | None, mobile_load_ms: int, has_chatbot: bool) -> tuple[int, str]:
-    """Generates the sales pitch rank and hook based on ordered signal precedence."""
+def compute_pitch(
+    website: str | None,
+    mobile_load_ms: int,
+    has_chatbot: bool,
+    audit_failed: bool = False,
+) -> tuple[int, str]:
+    """Generate pitch rank and hook without making unverified claims when a site audit failed."""
+    if audit_failed and (website or "").strip():
+        return (5, "Site could not be reached during audit — verify manually before pitching.")
     return parsers.pitch_rank_for(website, mobile_load_ms, has_chatbot)
+
+
+def _get_pitch_hook(
+    website: str | None,
+    mobile_load_ms: int,
+    has_chatbot: bool,
+    audit_failed: bool = False,
+) -> tuple[int, str]:
+    """Generates the sales pitch rank and hook based on ordered signal precedence."""
+    return compute_pitch(website, mobile_load_ms, has_chatbot, audit_failed=audit_failed)
 
 async def _audit_website_signal(browser, target_url: str) -> dict:
     """
@@ -283,109 +271,122 @@ async def _audit_website_signal(browser, target_url: str) -> dict:
     email = ""
     socials = []
     business_name = ""
-
-    page = await context.new_page()
-    start_time = time.perf_counter()
     html = ""
-    
+    final_url = ""
+    nav_failed = False
+
     try:
-        response = await page.goto(target_url, wait_until="domcontentloaded", timeout=16000)
+        page = await context.new_page()
+        start_time = time.perf_counter()
+
         try:
-            await page.wait_for_load_state("load", timeout=4000)
-        except Exception:
-            pass
+            response = await page.goto(target_url, wait_until="domcontentloaded", timeout=16000)
+            if response is not None and getattr(response, "status", 200) >= 400:
+                nav_failed = True
+            try:
+                await page.wait_for_load_state("load", timeout=4000)
+            except Exception:
+                pass
 
-        end_time = time.perf_counter()
-        wall_clock_ms = int((end_time - start_time) * 1000)
+            raw_final = (getattr(page, "url", "") or "").strip()
+            if raw_final.lower().startswith(("http://", "https://")):
+                final_url = raw_final
 
-        # 1. Navigation Timing API
-        perf_ms = await page.evaluate("""() => {
-            try {
-                const nav = performance.getEntriesByType('navigation')[0];
-                if (nav && nav.loadEventEnd > 0) {
-                    return Math.round(nav.loadEventEnd - nav.startTime);
-                }
-                if (nav && nav.responseEnd > 0) {
-                    return Math.round(nav.responseEnd - nav.startTime);
-                }
-            } catch (e) {}
-            try {
-                if (window.performance && window.performance.timing) {
-                    const t = window.performance.timing;
-                    if (t.loadEventEnd > 0 && t.navigationStart > 0) {
-                        return t.loadEventEnd - t.navigationStart;
+            end_time = time.perf_counter()
+            wall_clock_ms = int((end_time - start_time) * 1000)
+
+            # 1. Navigation Timing API
+            perf_ms = await page.evaluate("""() => {
+                try {
+                    const nav = performance.getEntriesByType('navigation')[0];
+                    if (nav && nav.loadEventEnd > 0) {
+                        return Math.round(nav.loadEventEnd - nav.startTime);
                     }
-                }
-            } catch (e) {}
-            return null;
-        }""")
+                    if (nav && nav.responseEnd > 0) {
+                        return Math.round(nav.responseEnd - nav.startTime);
+                    }
+                } catch (e) {}
+                try {
+                    if (window.performance && window.performance.timing) {
+                        const t = window.performance.timing;
+                        if (t.loadEventEnd > 0 && t.navigationStart > 0) {
+                            return t.loadEventEnd - t.navigationStart;
+                        }
+                    }
+                } catch (e) {}
+                return null;
+            }""")
 
-        mobile_load_ms = int(perf_ms) if perf_ms and perf_ms > 0 else wall_clock_ms
+            mobile_load_ms = int(perf_ms) if perf_ms and perf_ms > 0 else wall_clock_ms
 
-        # 2. Chatbot Widget Detection
-        has_chatbot = bool(await page.evaluate(CHATBOT_DETECTION_SCRIPT))
+            # 2. Chatbot Widget Detection
+            has_chatbot = bool(await page.evaluate(CHATBOT_DETECTION_SCRIPT))
 
-        html = await page.content()
-    except Exception as e:
-        end_time = time.perf_counter()
-        mobile_load_ms = max(3500, int((end_time - start_time) * 1000))
-        try:
             html = await page.content()
         except Exception:
-            html = ""
+            nav_failed = True
+            mobile_load_ms = 0
+            final_url = ""
+            try:
+                html = await page.content()
+            except Exception:
+                html = ""
+        finally:
+            await page.close()
+
+        if html and not nav_failed:
+            soup = BeautifulSoup(html, 'html.parser')
+            text = soup.get_text(separator=" ")
+            phone = _extract_phone_from_soup(soup, text)
+            email, socials = _extract_emails_and_socials(soup, text)
+
+            # If email not on homepage, look for a /contact or /about link while context is still open
+            if not email:
+                contact_link = None
+                for a in soup.select('a[href]'):
+                    href = a['href'].lower()
+                    if any(k in href for k in ['contact', 'reach-us', 'about-us', 'get-in-touch']):
+                        candidate = urllib.parse.urljoin(target_url, a['href'])
+                        if candidate.lower().startswith(('http://', 'https://')):
+                            contact_link = candidate
+                            break
+                if contact_link and contact_link != target_url:
+                    c_page = None
+                    try:
+                        c_page = await context.new_page()
+                        await c_page.goto(contact_link, wait_until="domcontentloaded", timeout=8000)
+                        c_html = await c_page.content()
+                        c_soup = BeautifulSoup(c_html, 'html.parser')
+                        c_text = c_soup.get_text(separator=" ")
+                        c_email, c_socials = _extract_emails_and_socials(c_soup, c_text)
+                        if c_email:
+                            email = c_email
+                        if c_socials:
+                            socials = sorted(list(set(socials + c_socials)))
+                        if phone == "Hidden":
+                            c_phone = _extract_phone_from_soup(c_soup, c_text)
+                            if c_phone != "Hidden":
+                                phone = c_phone
+                    except Exception:
+                        pass
+                    finally:
+                        if c_page:
+                            try:
+                                await c_page.close()
+                            except Exception:
+                                pass
+
+            raw_title = ""
+            og_site = soup.select_one('meta[property="og:site_name"]')
+            if og_site and og_site.get('content'):
+                raw_title = og_site['content'].strip()
+            elif soup.title and soup.title.string:
+                raw_title = soup.title.string.strip()
+            business_name = _clean_business_name(raw_title, domain=target_url)
+        else:
+            business_name = _clean_business_name("", domain=target_url)
     finally:
-        await page.close()
         await context.close()
-
-    if html:
-        soup = BeautifulSoup(html, 'html.parser')
-        text = soup.get_text(separator=" ")
-        phone = _extract_phone_from_soup(soup, text)
-        email, socials = _extract_emails_and_socials(soup, text)
-
-        # If email not on homepage, look for a /contact or /about link
-        if not email:
-            contact_link = None
-            for a in soup.select('a[href]'):
-                href = a['href'].lower()
-                if any(k in href for k in ['contact', 'reach-us', 'about-us', 'get-in-touch']):
-                    contact_link = urllib.parse.urljoin(target_url, a['href'])
-                    break
-            if contact_link and contact_link != target_url:
-                c_page = None
-                try:
-                    c_page = await context.new_page()
-                    await c_page.goto(contact_link, wait_until="domcontentloaded", timeout=8000)
-                    c_html = await c_page.content()
-                    c_soup = BeautifulSoup(c_html, 'html.parser')
-                    c_text = c_soup.get_text(separator=" ")
-                    c_email, c_socials = _extract_emails_and_socials(c_soup, c_text)
-                    if c_email:
-                        email = c_email
-                    if c_socials:
-                        socials = sorted(list(set(socials + c_socials)))
-                    if phone == "Hidden":
-                        c_phone = _extract_phone_from_soup(c_soup, c_text)
-                        if c_phone != "Hidden":
-                            phone = c_phone
-                except Exception:
-                    pass
-                finally:
-                    if c_page:
-                        try:
-                            await c_page.close()
-                        except Exception:
-                            pass
-
-        raw_title = ""
-        og_site = soup.select_one('meta[property="og:site_name"]')
-        if og_site and og_site.get('content'):
-            raw_title = og_site['content'].strip()
-        elif soup.title and soup.title.string:
-            raw_title = soup.title.string.strip()
-        business_name = _clean_business_name(raw_title, domain=target_url)
-    else:
-        business_name = _clean_business_name("", domain=target_url)
 
     return {
         "business_name": business_name,
@@ -393,8 +394,23 @@ async def _audit_website_signal(browser, target_url: str) -> dict:
         "email": email,
         "socials": socials,
         "mobile_load_ms": mobile_load_ms,
-        "has_chatbot": has_chatbot
+        "has_chatbot": has_chatbot,
+        "audit_failed": nav_failed or not bool(html),
+        "final_url": final_url,
     }
+
+def select_scraper_route(source: str, region: str) -> str:
+    """Resolve the scraping adapter route from the explicit source selection."""
+    _ = region  # Region shapes query localization/directory choice, never overrides explicit source.
+    norm = (source or "gmaps").strip().lower()
+    if norm in ("yellowpageskenya", "ke"):
+        return "kenya-directory"
+    if norm in ("yellowpages-intl", "directory"):
+        return "yellowpages-intl"
+    if norm in ("duckduckgo-places", "ddg"):
+        return "duckduckgo-places"
+    return "gmaps"
+
 
 async def _scrape_kenya_directory(page, search_query: str, limit: int) -> list[dict]:
     """Scrapes yellowpageskenya.com for the KE region."""
@@ -402,13 +418,146 @@ async def _scrape_kenya_directory(page, search_query: str, limit: int) -> list[d
     target_url = f"https://yellowpageskenya.com/search-results/{encoded_query}"
 
     try:
-        await page.goto(target_url, timeout=30000)
+        response = await page.goto(target_url, timeout=30000, wait_until="domcontentloaded")
+        if response is not None and response.status >= 400:
+            raise RuntimeError(
+                f"YellowPages Kenya returned HTTP {response.status}. Try Google Maps instead."
+            )
         await asyncio.sleep(random.uniform(2.0, 3.5))
         html = await page.content()
         return parsers.parse_kenya(html, limit=limit)
+    except RuntimeError:
+        raise
     except Exception as e:
-        print(f"Kenya directory scraping error: {e}", file=sys.stderr)
-        return []
+        raise RuntimeError(f"YellowPages Kenya request failed: {e}") from e
+
+
+def _names_match(expected: str, actual: str) -> bool:
+    """Check whether a detail-pane heading matches the expected card business name."""
+    a = re.sub(r"[^a-z0-9]+", " ", (expected or "").lower()).strip()
+    b = re.sub(r"[^a-z0-9]+", " ", (actual or "").lower()).strip()
+    if not a or not b:
+        return False
+    return a == b or a in b or b in a
+
+
+async def _read_detail_pane_html(page) -> str:
+    detail_pane = page.locator('div[role="main"]:has(h1.DUwDvf)').first
+    if await detail_pane.count() > 0:
+        return await detail_pane.inner_html()
+    return await page.content()
+
+
+async def _hydrate_gmaps_details(page, candidates: list[dict]) -> list[dict]:
+    """Fill missing websites and phones by opening each candidate's Maps detail pane."""
+    needs_hydration = [
+        c for c in candidates if not c.get("Website") or c.get("Phone") == "Hidden"
+    ]
+    if not needs_hydration:
+        return candidates
+
+    card_locs = page.locator('div[role="feed"] > div > div[role="article"]')
+    card_count = await card_locs.count()
+
+    card_by_url: dict[str, int] = {}
+    card_by_name: dict[str, int] = {}
+    for idx in range(card_count):
+        card = card_locs.nth(idx)
+        try:
+            link = card.locator('a[href*="/maps/place/"]').first
+            if await link.count() > 0:
+                href = (await link.get_attribute("href") or "").strip()
+                if href:
+                    card_by_url.setdefault(href, idx)
+            label = (await card.get_attribute("aria-label") or "").strip()
+            if not label:
+                hl = card.locator('div.fontHeadlineSmall, div[class*="qBF1Pd"]').first
+                if await hl.count() > 0:
+                    label = (await hl.inner_text()).strip()
+            norm_label = re.sub(r"[^a-z0-9]+", " ", label.lower()).strip()
+            if norm_label:
+                card_by_name.setdefault(norm_label, idx)
+        except Exception:
+            continue
+
+    fallback_candidates: list[dict] = []
+
+    for cand in needs_hydration:
+        place_url = (cand.get("Place_URL") or "").strip()
+        norm_name = re.sub(
+            r"[^a-z0-9]+", " ", (cand.get("Business Name") or "").lower()
+        ).strip()
+        card_idx = card_by_url.get(place_url)
+        if card_idx is None and norm_name:
+            card_idx = card_by_name.get(norm_name)
+
+        if card_idx is None:
+            fallback_candidates.append(cand)
+            continue
+
+        try:
+            place_link = card_locs.nth(card_idx).locator('a[href*="/maps/place/"]').first
+            if await place_link.count() == 0:
+                fallback_candidates.append(cand)
+                continue
+
+            await place_link.scroll_into_view_if_needed(timeout=4000)
+            await place_link.click(timeout=5000)
+
+            matched = False
+            for _ in range(20):
+                await asyncio.sleep(0.15)
+                h1_loc = page.locator("h1.DUwDvf").first
+                if await h1_loc.count() > 0:
+                    h1_text = (await h1_loc.inner_text()).strip()
+                    if _names_match(cand.get("Business Name", ""), h1_text):
+                        matched = True
+                        break
+
+            if not matched:
+                fallback_candidates.append(cand)
+                continue
+
+            await asyncio.sleep(0.25)
+            detail_html = await _read_detail_pane_html(page)
+            detail_web, detail_phone = parsers.parse_gmaps_detail(detail_html)
+            if not cand.get("Website") and detail_web:
+                cand["Website"] = detail_web
+            if cand.get("Phone") == "Hidden" and detail_phone != "Hidden":
+                cand["Phone"] = detail_phone
+        except Exception:
+            fallback_candidates.append(cand)
+
+    for cand in fallback_candidates:
+        place_url = (cand.get("Place_URL") or "").strip()
+        if not place_url:
+            continue
+        try:
+            await page.goto(place_url, timeout=15000, wait_until="domcontentloaded")
+            matched = False
+            for _ in range(24):
+                await asyncio.sleep(0.15)
+                h1_loc = page.locator("h1.DUwDvf").first
+                if await h1_loc.count() > 0:
+                    h1_text = (await h1_loc.inner_text()).strip()
+                    if _names_match(cand.get("Business Name", ""), h1_text):
+                        matched = True
+                        break
+
+            if not matched:
+                continue
+
+            await asyncio.sleep(0.25)
+            detail_html = await _read_detail_pane_html(page)
+            detail_web, detail_phone = parsers.parse_gmaps_detail(detail_html)
+            if not cand.get("Website") and detail_web:
+                cand["Website"] = detail_web
+            if cand.get("Phone") == "Hidden" and detail_phone != "Hidden":
+                cand["Phone"] = detail_phone
+        except Exception:
+            continue
+
+    return candidates
 
 
 async def _scrape_google_maps(page, query: str, region: str, limit: int) -> list[dict]:
@@ -424,7 +573,9 @@ async def _scrape_google_maps(page, query: str, region: str, limit: int) -> list
     url = f"https://www.google.com/maps/search/{encoded_query}?hl=en"
 
     try:
-        await page.goto(url, timeout=30000, wait_until="domcontentloaded")
+        response = await page.goto(url, timeout=30000, wait_until="domcontentloaded")
+        if response is not None and response.status >= 400:
+            raise RuntimeError(f"Google Maps returned HTTP {response.status}.")
         await asyncio.sleep(random.uniform(2.5, 4.0))
 
         # Handle cookie consent dialogues if present
@@ -451,21 +602,50 @@ async def _scrape_google_maps(page, query: str, region: str, limit: int) -> list
         except Exception:
             pass
 
-        # Scroll to load up to limit items
-        scroll_attempts = 0
-        while scroll_attempts < 6:
-            scroll_attempts += 1
+        # Adaptive scroll scaled to requested limit
+        max_scrolls = max(6, min(25, (limit // 3) + 4))
+        prev_count = 0
+        stale_rounds = 0
+        for _ in range(max_scrolls):
             await page.evaluate("""() => {
-                const feed = document.querySelector('div[role="feed"]') || window;
-                feed.scrollBy(0, 1000);
+                const feed = document.querySelector('div[role="feed"]');
+                if (feed) {
+                    feed.scrollTop = feed.scrollHeight;
+                } else {
+                    window.scrollBy(0, 1200);
+                }
             }""")
             await asyncio.sleep(1.2)
 
+            scroll_state = await page.evaluate("""() => {
+                const count = document.querySelectorAll(
+                    'div[role="feed"] > div > div[role="article"], div[role="article"]'
+                ).length;
+                const feed = document.querySelector('div[role="feed"]');
+                const text = (feed ? feed.innerText : document.body.innerText) || '';
+                const endReached = text.includes("You've reached the end of the list");
+                return { count, endReached };
+            }""")
+            count = int((scroll_state or {}).get("count", 0))
+            end_reached = bool((scroll_state or {}).get("endReached", False))
+
+            if count >= limit or end_reached:
+                break
+            if count == prev_count:
+                stale_rounds += 1
+                if stale_rounds >= 3:
+                    break
+            else:
+                stale_rounds = 0
+                prev_count = count
+
         html = await page.content()
-        return parsers.parse_gmaps(html, region=region, limit=limit)
+        candidates = parsers.parse_gmaps(html, region=region, limit=limit)
+        return await _hydrate_gmaps_details(page, candidates)
+    except RuntimeError:
+        raise
     except Exception as e:
-        print(f"Google Maps scraping error: {e}", file=sys.stderr)
-        return []
+        raise RuntimeError(f"Google Maps request failed: {e}") from e
 
 
 async def _scrape_duckduckgo_places(page, query: str, region: str, limit: int) -> list[dict]:
@@ -487,34 +667,34 @@ async def _scrape_duckduckgo_places(page, query: str, region: str, limit: int) -
 
 async def _scrape_yellowpages_intl(page, query: str, region: str, limit: int) -> list[dict]:
     """Scrapes country-specific business directories (YellowPages US, Yell UK, etc.)."""
+    region = region.upper()
     if region == "KE":
         return await _scrape_kenya_directory(page, query, limit)
 
     encoded_query = urllib.parse.quote(query)
 
+    if region == "US":
+        url = f"https://www.yellowpages.com/search?search_terms={encoded_query}"
+    elif region == "GB":
+        url = f"https://www.yell.com/ucs/UcsSearchAction.do?keywords={encoded_query}"
+    else:
+        raise RuntimeError(
+            f"YellowPages Intl is not available for {region}. Use Google Maps instead."
+        )
+
     try:
-        if region == "US":
-            url = f"https://www.yellowpages.com/search?search_terms={encoded_query}"
-            await page.goto(url, timeout=25000, wait_until="domcontentloaded")
-            await asyncio.sleep(2.0)
-            html = await page.content()
-            return parsers.parse_yellowpages(html, region=region, limit=limit)
-
-        elif region == "GB":
-            url = f"https://www.yell.com/ucs/UcsSearchAction.do?keywords={encoded_query}"
-            await page.goto(url, timeout=25000, wait_until="domcontentloaded")
-            await asyncio.sleep(2.0)
-            html = await page.content()
-            return parsers.parse_yellowpages(html, region=region, limit=limit)
-
-        elif region in ["CA", "AU", "AE"]:
-            # DuckDuckGo Places as verified fallback for CA, AU, AE international directories
-            return await _scrape_duckduckgo_places(page, query, region, limit)
-
+        response = await page.goto(url, timeout=25000, wait_until="domcontentloaded")
+        if response is not None and response.status >= 400:
+            raise RuntimeError(
+                f"Directory for {region} returned HTTP {response.status} (blocked or unavailable). Try Google Maps instead."
+            )
+        await asyncio.sleep(2.0)
+        html = await page.content()
+        return parsers.parse_yellowpages(html, region=region, limit=limit)
+    except RuntimeError:
+        raise
     except Exception as e:
-        print(f"International YellowPages error for {region}: {e}", file=sys.stderr)
-
-    return []
+        raise RuntimeError(f"Directory for {region} request failed: {e}") from e
 
 async def run_scraper(query: str, region: str = "US", source: str = "gmaps", limit: int = 25) -> list[dict]:
     """
@@ -557,52 +737,55 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
         await context.add_init_script(STEALTH_INIT_SCRIPT)
         page = await context.new_page()
 
-        # Route by source
-        norm_source = source.lower()
+        # Route by explicit source selection
+        route = select_scraper_route(source, region)
 
-        if region == "KE" or norm_source in ["yellowpageskenya", "ke"]:
+        if route == "kenya-directory":
             raw_candidates = await _scrape_kenya_directory(page, query, limit)
-        elif norm_source in ["yellowpages-intl", "directory"]:
+        elif route == "yellowpages-intl":
             raw_candidates = await _scrape_yellowpages_intl(page, query, region, limit)
-        elif norm_source in ["duckduckgo-places", "ddg"]:
+        elif route == "duckduckgo-places":
             raw_candidates = await _scrape_duckduckgo_places(page, query, region, limit)
-        else: # Default: gmaps
+        else:
             raw_candidates = await _scrape_google_maps(page, query, region, limit)
 
-        # Multi-source cascade fallback: if primary source returned 0 or few, augment via DuckDuckGo
-        if len(raw_candidates) < min(5, limit) and region != "KE":
-            augmented = await _scrape_duckduckgo_places(page, query, region, limit - len(raw_candidates))
-            for cand in augmented:
-                if not any(c.get("Business Name") == cand.get("Business Name") for c in raw_candidates):
-                    raw_candidates.append(cand)
+        # Deep Signal Inspection on Prospect Websites with bounded concurrency
+        low_mem = os.getenv("LOW_MEMORY_MODE", "true").lower() in ("true", "1", "yes")
+        default_conc = 2 if low_mem else 3
+        audit_concurrency = max(1, int(os.getenv("AUDIT_CONCURRENCY", str(default_conc))))
+        audit_sem = asyncio.Semaphore(audit_concurrency)
 
-        # Deep Signal Inspection on Prospect Websites
-        final_leads = []
-        for cand in raw_candidates[:limit]:
+        async def _build_lead(cand: dict) -> dict:
             website = cand.get("Website", "").strip()
             phone = cand.get("Phone", "Hidden")
             email = cand.get("Email", "")
             socials = cand.get("Socials", [])
             has_chatbot = False
             mobile_load_ms = 0
+            audit_failed = False
 
             if website:
-                try:
-                    audit_res = await _audit_website_signal(browser, website)
-                    if not cand.get("Business Name") or cand.get("Business Name") == "Unknown Business":
-                        cand["Business Name"] = audit_res.get("business_name") or cand["Business Name"]
-                    if phone == "Hidden" and audit_res.get("phone") != "Hidden":
-                        phone = audit_res["phone"]
-                    if not email and audit_res.get("email"):
-                        email = audit_res["email"]
-                    if not socials and audit_res.get("socials"):
-                        socials = audit_res["socials"]
-                    has_chatbot = audit_res.get("has_chatbot", False)
-                    mobile_load_ms = audit_res.get("mobile_load_ms", 0)
-                except Exception as e:
-                    print(f"Error auditing website {website}: {e}", file=sys.stderr)
+                async with audit_sem:
+                    try:
+                        audit_res = await _audit_website_signal(browser, website)
+                        if not cand.get("Business Name") or cand.get("Business Name") == "Unknown Business":
+                            cand["Business Name"] = audit_res.get("business_name") or cand["Business Name"]
+                        if phone == "Hidden" and audit_res.get("phone") != "Hidden":
+                            phone = audit_res["phone"]
+                        if not email and audit_res.get("email"):
+                            email = audit_res["email"]
+                        if not socials and audit_res.get("socials"):
+                            socials = audit_res["socials"]
+                        has_chatbot = audit_res.get("has_chatbot", False)
+                        mobile_load_ms = audit_res.get("mobile_load_ms", 0)
+                        audit_failed = bool(audit_res.get("audit_failed", False))
+                        resolved_url = (audit_res.get("final_url") or "").strip()
+                        if website.lower().startswith("http://") and resolved_url.lower().startswith("https://"):
+                            website = resolved_url
+                    except Exception as e:
+                        audit_failed = True
+                        print(f"Error auditing website {website}: {e}", file=sys.stderr)
 
-            # Format social links and emails
             email_socials_parts = []
             if email:
                 email_socials_parts.append(f"Email: {email}")
@@ -610,13 +793,12 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
                 email_socials_parts.append(f"Socials: {', '.join(socials[:2])}")
             email_socials_str = " | ".join(email_socials_parts) if email_socials_parts else "N/A"
 
-            gc.collect()
-
-            # Pitch Hook calculation
-            pitch_rank, pitch_hook = _get_pitch_hook(website, mobile_load_ms, has_chatbot)
+            pitch_rank, pitch_hook = compute_pitch(
+                website, mobile_load_ms, has_chatbot, audit_failed=audit_failed
+            )
             pagespeed_score = _calculate_pagespeed_score(mobile_load_ms / 1000.0) if mobile_load_ms > 0 else 0
 
-            final_leads.append({
+            return {
                 "Business Name": cand.get("Business Name", "Unknown Business"),
                 "Contact": phone if phone != "Hidden" else (email or "N/A"),
                 "Phone": phone,
@@ -633,7 +815,10 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
                 "Pitch_Hook": pitch_hook,
                 "Pitch_Rank": pitch_rank,
                 "pitch_rank": pitch_rank,
-            })
+            }
+
+        final_leads = list(await asyncio.gather(*[_build_lead(cand) for cand in raw_candidates[:limit]]))
+        gc.collect()
 
         await page.close()
         await context.close()
@@ -664,7 +849,13 @@ async def _audit_urls_cli(urls_input: str, limit: int = 15) -> list[dict]:
             audit = await _audit_website_signal(browser, target_url)
             load_ms = audit.get("mobile_load_ms", 0)
             has_chat = audit.get("has_chatbot", False)
-            pitch_rank, pitch = _get_pitch_hook(target_url, load_ms, has_chat)
+            audit_failed = bool(audit.get("audit_failed", False))
+            resolved_url = (audit.get("final_url") or "").strip()
+            if target_url.lower().startswith("http://") and resolved_url.lower().startswith("https://"):
+                target_url = resolved_url
+            pitch_rank, pitch = compute_pitch(
+                target_url, load_ms, has_chat, audit_failed=audit_failed
+            )
             score = _calculate_pagespeed_score(load_ms / 1000.0) if load_ms > 0 else 0
 
             email_socials_parts = []

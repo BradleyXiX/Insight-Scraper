@@ -32,8 +32,8 @@ SOURCE_INFO: dict[str, dict] = {
     },
     "yellowpages-intl": {
         "label": "YellowPages Intl",
-        "degraded": False,
-        "note": "",
+        "degraded": True,
+        "note": "Reliable for US only; Kenya (503), UK (blocked), and CA/AU/AE are currently unavailable. Use Google Maps for international runs.",
     },
 }
 

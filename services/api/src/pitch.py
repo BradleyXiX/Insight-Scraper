@@ -88,6 +88,8 @@ def build_email(lead: Any, settings: Any = None) -> dict[str, str]:
     except (ValueError, TypeError):
         mobile_load_ms = 0
 
+    pitch_hook = str(_get_val(lead, "pitch_hook", "Pitch_Hook", "pitch", "Pitch") or "").strip()
+
     greeting = f"Hi {business_name}," if business_name else "Hi,"
 
     if rank == 1 and mobile_load_ms <= 0:
@@ -130,12 +132,25 @@ def build_email(lead: Any, settings: Any = None) -> dict[str, str]:
         question = "Are you looking to set up a dedicated website to capture local search leads?"
 
     else:  # rank == 5
-        subject = f"Search visibility and content for {target_name}"
-        observation = (
-            f"I reviewed {domain or 'your website'} and the technical foundation is in good order. "
-            "The next opportunity for inbound growth is usually organic search reach and local content."
+        unreachable = (
+            "could not be reached" in pitch_hook.lower()
+            or (bool(website) and mobile_load_ms <= 0)
         )
-        question = "Are you currently working on search visibility to bring in more inbound inquiries?"
+        if unreachable:
+            subject = f"Quick question about {target_name}"
+            observation = (
+                f"I tried checking {domain or 'your website'} online recently and could not complete a full mobile check."
+            )
+            question = (
+                "Are you currently looking at website performance or automated inquiry capture for incoming visitors?"
+            )
+        else:
+            subject = f"Search visibility and content for {target_name}"
+            observation = (
+                f"I reviewed {domain or 'your website'} and the technical foundation is in good order. "
+                "The next opportunity for inbound growth is usually organic search reach and local content."
+            )
+            question = "Are you currently working on search visibility to bring in more inbound inquiries?"
 
     body_blocks = [
         f"{greeting}\n\n{observation}\n\n{question}"

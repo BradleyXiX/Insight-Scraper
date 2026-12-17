@@ -43,6 +43,45 @@ def _extract_phone_from_soup(soup: BeautifulSoup, text: str) -> str:
     return "Hidden"
 
 
+_PLACEHOLDER_EMAIL_DOMAINS = {
+    "example.com",
+    "example.org",
+    "example.net",
+    "myname.com",
+    "yourdomain.com",
+    "domain.com",
+    "email.com",
+    "yoursite.com",
+    "website.com",
+    "company.com",
+    "test.com",
+    "sentry.io",
+    "wixpress.com",
+    "sentry-next.wixpress.com",
+}
+
+_PLACEHOLDER_EMAIL_EXACT = {
+    "name@myname.com",
+    "user@domain.com",
+    "email@example.com",
+    "your@email.com",
+    "you@example.com",
+    "info@example.com",
+}
+
+
+def _is_valid_business_email(email: str) -> bool:
+    clean = (email or "").strip().lower()
+    if not clean or "@" not in clean:
+        return False
+    if re.search(r"\.(png|jpg|jpeg|gif|webp|svg|css|js|woff|woff2)$", clean):
+        return False
+    if clean in _PLACEHOLDER_EMAIL_EXACT:
+        return False
+    domain = clean.rsplit("@", 1)[1]
+    return not any(domain == d or domain.endswith(f".{d}") for d in _PLACEHOLDER_EMAIL_DOMAINS)
+
+
 def _extract_emails_and_socials(
     soup: BeautifulSoup, text: str
 ) -> tuple[str, list[str]]:
@@ -50,20 +89,14 @@ def _extract_emails_and_socials(
     emails = set()
 
     for a in soup.select('a[href^="mailto:"]'):
-        href = a["href"].replace("mailto:", "").split("?")[0].strip()
-        if href and "@" in href:
-            emails.add(href.lower())
+        href = a["href"].replace("mailto:", "").split("?")[0].strip().lower()
+        if _is_valid_business_email(href):
+            emails.add(href)
 
     email_pattern = r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,7}\b"
     for match in re.findall(email_pattern, text):
         clean_email = match.lower()
-        if (
-            not re.search(
-                r"\.(png|jpg|jpeg|gif|webp|svg|css|js|woff|woff2)$", clean_email
-            )
-            and "example.com" not in clean_email
-            and "sentry.io" not in clean_email
-        ):
+        if _is_valid_business_email(clean_email):
             emails.add(clean_email)
 
     social_domains = [
@@ -95,6 +128,28 @@ def _extract_emails_and_socials(
 
     primary_email = sorted(list(emails))[0] if emails else ""
     return primary_email, sorted(list(socials))
+
+
+def _sanitize_website_url(href: str) -> str:
+    """Clean directory/Maps website links, resolving or dropping ad redirects."""
+    cleaned = (href or "").strip()
+    if not cleaned:
+        return ""
+
+    lowered = cleaned.lower()
+    if lowered.startswith("/aclk") or "googleadservices.com" in lowered or "google.com/aclk" in lowered:
+        parsed = urllib.parse.urlparse(cleaned)
+        adurl = urllib.parse.parse_qs(parsed.query).get("adurl", [])
+        if adurl:
+            candidate = adurl[0].strip()
+            if candidate.lower().startswith(("http://", "https://")):
+                return candidate
+        return ""
+
+    if not lowered.startswith(("http://", "https://")):
+        return ""
+
+    return cleaned
 
 
 def parse_gmaps(
@@ -132,7 +187,14 @@ def parse_gmaps(
                 or card.select_one('a[data-item-id="authority"]')
             )
             if website_el and website_el.get("href"):
-                website = website_el["href"]
+                website = _sanitize_website_url(website_el["href"])
+
+            place_el = card.select_one('a[href*="/maps/place/"]')
+            place_url = (
+                place_el["href"].strip()
+                if (place_el and place_el.get("href"))
+                else ""
+            )
 
             card_text = card.get_text(separator=" ")
             phone = _extract_phone_from_soup(card, card_text)
@@ -142,6 +204,7 @@ def parse_gmaps(
                     "Business Name": name,
                     "Phone": phone,
                     "Website": website,
+                    "Place_URL": place_url,
                     "Email": "",
                     "Socials": [],
                     "Has_Chatbot_Widget": False,
@@ -153,6 +216,48 @@ def parse_gmaps(
     except Exception:
         return []
     return leads
+
+
+def parse_gmaps_detail(html: str) -> tuple[str, str]:
+    """Extract (website, phone) from a Google Maps place detail pane HTML."""
+    if not html or not isinstance(html, str):
+        return ("", "Hidden")
+    try:
+        soup = BeautifulSoup(html, "html.parser")
+        website = ""
+        website_el = (
+            soup.select_one('a[data-item-id="authority"]')
+            or soup.select_one('a[aria-label^="Website:"]')
+        )
+        if website_el and website_el.get("href"):
+            website = _sanitize_website_url(website_el["href"])
+
+        phone = "Hidden"
+        phone_btn = soup.select_one('button[data-item-id^="phone:tel:"]')
+        if phone_btn and phone_btn.get("data-item-id"):
+            raw = phone_btn["data-item-id"].replace("phone:tel:", "", 1).strip()
+            candidate = urllib.parse.unquote(raw)
+            if candidate:
+                phone = candidate
+
+        if phone == "Hidden":
+            tel_link = soup.select_one('a[href^="tel:"]')
+            if tel_link and tel_link.get("href"):
+                raw = tel_link["href"].replace("tel:", "", 1).strip()
+                candidate = urllib.parse.unquote(raw)
+                if candidate:
+                    phone = candidate
+
+        if phone == "Hidden":
+            phone_aria = soup.select_one('button[aria-label^="Phone:"]')
+            if phone_aria and phone_aria.get("aria-label"):
+                candidate = phone_aria["aria-label"].split(":", 1)[-1].strip()
+                if candidate:
+                    phone = candidate
+
+        return (website, phone)
+    except Exception:
+        return ("", "Hidden")
 
 
 def parse_duckduckgo(
