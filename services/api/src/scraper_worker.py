@@ -202,37 +202,8 @@ def _extract_phone_from_soup(soup: BeautifulSoup, text: str) -> str:
     return "Hidden"
 
 def _extract_emails_and_socials(soup: BeautifulSoup, text: str) -> tuple[str, list[str]]:
-    """Extracts email addresses and social media profile URLs."""
-    emails = set()
-    
-    # 1. Mailto links
-    for a in soup.select('a[href^="mailto:"]'):
-        href = a['href'].replace('mailto:', '').split('?')[0].strip()
-        if href and '@' in href:
-            emails.add(href.lower())
-            
-    # 2. Text regex
-    email_pattern = r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,7}\b'
-    for match in re.findall(email_pattern, text):
-        clean_email = match.lower()
-        if not re.search(r'\.(png|jpg|jpeg|gif|webp|svg|css|js|woff|woff2)$', clean_email) and 'example.com' not in clean_email and 'sentry.io' not in clean_email:
-            emails.add(clean_email)
-            
-    # 3. Socials
-    social_domains = [
-        "facebook.com", "instagram.com", "linkedin.com", 
-        "twitter.com", "x.com", "youtube.com", "tiktok.com"
-    ]
-    socials = set()
-    for a in soup.select('a[href]'):
-        href = a['href'].strip()
-        for domain in social_domains:
-            if domain in href:
-                if not any(skip in href for skip in ['sharer', 'share', 'intent/tweet', 'shareArticle', 'policy', 'terms']):
-                    socials.add(href)
-                    
-    primary_email = sorted(list(emails))[0] if emails else ""
-    return primary_email, sorted(list(socials))
+    """Extracts email addresses and social media profile URLs via shared parser."""
+    return parsers._extract_emails_and_socials(soup, text)
 
 def _calculate_pagespeed_score(load_time_seconds: float) -> int:
     """Approximates Google PageSpeed / Lighthouse performance score (0-100)."""
@@ -302,13 +273,16 @@ async def _audit_website_signal(browser, target_url: str) -> dict:
     business_name = ""
     html = ""
     final_url = ""
+    nav_failed = False
 
     try:
         page = await context.new_page()
         start_time = time.perf_counter()
 
         try:
-            await page.goto(target_url, wait_until="domcontentloaded", timeout=16000)
+            response = await page.goto(target_url, wait_until="domcontentloaded", timeout=16000)
+            if response is not None and getattr(response, "status", 200) >= 400:
+                nav_failed = True
             try:
                 await page.wait_for_load_state("load", timeout=4000)
             except Exception:
@@ -350,7 +324,9 @@ async def _audit_website_signal(browser, target_url: str) -> dict:
 
             html = await page.content()
         except Exception:
+            nav_failed = True
             mobile_load_ms = 0
+            final_url = ""
             try:
                 html = await page.content()
             except Exception:
@@ -358,7 +334,7 @@ async def _audit_website_signal(browser, target_url: str) -> dict:
         finally:
             await page.close()
 
-        if html:
+        if html and not nav_failed:
             soup = BeautifulSoup(html, 'html.parser')
             text = soup.get_text(separator=" ")
             phone = _extract_phone_from_soup(soup, text)
@@ -419,7 +395,7 @@ async def _audit_website_signal(browser, target_url: str) -> dict:
         "socials": socials,
         "mobile_load_ms": mobile_load_ms,
         "has_chatbot": has_chatbot,
-        "audit_failed": not bool(html),
+        "audit_failed": nav_failed or not bool(html),
         "final_url": final_url,
     }
 

@@ -43,6 +43,45 @@ def _extract_phone_from_soup(soup: BeautifulSoup, text: str) -> str:
     return "Hidden"
 
 
+_PLACEHOLDER_EMAIL_DOMAINS = {
+    "example.com",
+    "example.org",
+    "example.net",
+    "myname.com",
+    "yourdomain.com",
+    "domain.com",
+    "email.com",
+    "yoursite.com",
+    "website.com",
+    "company.com",
+    "test.com",
+    "sentry.io",
+    "wixpress.com",
+    "sentry-next.wixpress.com",
+}
+
+_PLACEHOLDER_EMAIL_EXACT = {
+    "name@myname.com",
+    "user@domain.com",
+    "email@example.com",
+    "your@email.com",
+    "you@example.com",
+    "info@example.com",
+}
+
+
+def _is_valid_business_email(email: str) -> bool:
+    clean = (email or "").strip().lower()
+    if not clean or "@" not in clean:
+        return False
+    if re.search(r"\.(png|jpg|jpeg|gif|webp|svg|css|js|woff|woff2)$", clean):
+        return False
+    if clean in _PLACEHOLDER_EMAIL_EXACT:
+        return False
+    domain = clean.rsplit("@", 1)[1]
+    return not any(domain == d or domain.endswith(f".{d}") for d in _PLACEHOLDER_EMAIL_DOMAINS)
+
+
 def _extract_emails_and_socials(
     soup: BeautifulSoup, text: str
 ) -> tuple[str, list[str]]:
@@ -50,20 +89,14 @@ def _extract_emails_and_socials(
     emails = set()
 
     for a in soup.select('a[href^="mailto:"]'):
-        href = a["href"].replace("mailto:", "").split("?")[0].strip()
-        if href and "@" in href:
-            emails.add(href.lower())
+        href = a["href"].replace("mailto:", "").split("?")[0].strip().lower()
+        if _is_valid_business_email(href):
+            emails.add(href)
 
     email_pattern = r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,7}\b"
     for match in re.findall(email_pattern, text):
         clean_email = match.lower()
-        if (
-            not re.search(
-                r"\.(png|jpg|jpeg|gif|webp|svg|css|js|woff|woff2)$", clean_email
-            )
-            and "example.com" not in clean_email
-            and "sentry.io" not in clean_email
-        ):
+        if _is_valid_business_email(clean_email):
             emails.add(clean_email)
 
     social_domains = [

@@ -218,3 +218,77 @@ def test_compute_pitch_avoids_false_claims_on_failed_audits_and_respects_https_u
         "http://still-http.example/", 1200, True, audit_failed=False
     )
     assert rank_http == 2
+
+
+def test_audit_website_signal_marks_failed_even_with_partial_html_or_http_error():
+    class PartialTimeoutPage:
+        def __init__(self):
+            self.url = "http://partial.example/"
+
+        async def goto(self, url, **kwargs):
+            raise TimeoutError("Navigation timeout")
+
+        async def content(self):
+            return "<html><body>partial error shell</body></html>"
+
+        async def close(self):
+            return None
+
+    class HttpErrorPage:
+        def __init__(self):
+            self.url = "http://blocked.example/"
+
+        async def goto(self, url, **kwargs):
+            return SimpleNamespace(status=406)
+
+        async def wait_for_load_state(self, state, **kwargs):
+            return None
+
+        async def evaluate(self, script):
+            if "performance" in script:
+                return 300
+            return False
+
+        async def content(self):
+            return "<html><body>406 Not Acceptable</body></html>"
+
+        async def close(self):
+            return None
+
+    class FakeContext:
+        def __init__(self, page):
+            self._page = page
+
+        async def add_init_script(self, script):
+            return None
+
+        async def route(self, pattern, handler):
+            return None
+
+        async def new_page(self):
+            return self._page
+
+        async def close(self):
+            return None
+
+    class FakeBrowser:
+        def __init__(self, page):
+            self._page = page
+
+        async def new_context(self, **kwargs):
+            return FakeContext(self._page)
+
+    timeout_res = asyncio.run(
+        scraper_worker._audit_website_signal(FakeBrowser(PartialTimeoutPage()), "http://partial.example/")
+    )
+    assert timeout_res["audit_failed"] is True
+    assert timeout_res["mobile_load_ms"] == 0
+
+    err_res = asyncio.run(
+        scraper_worker._audit_website_signal(FakeBrowser(HttpErrorPage()), "http://blocked.example/")
+    )
+    assert err_res["audit_failed"] is True
+    rank_err, _ = scraper_worker.compute_pitch(
+        "http://blocked.example/", err_res["mobile_load_ms"], err_res["has_chatbot"], audit_failed=err_res["audit_failed"]
+    )
+    assert rank_err == 5

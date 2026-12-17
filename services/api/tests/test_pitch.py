@@ -236,3 +236,20 @@ def test_get_leads_attaches_email_fields(authed_client, local_mode):
         "If this is not relevant, tell me and I will not follow up."
     )
 
+
+def test_unreachable_rank_five_lead_does_not_claim_healthy_foundation(sample_settings):
+    lead = {
+        "business_name": "Nairobi Street Kitchen",
+        "website": "http://www.nairobistreetkitchen.com/",
+        "mobile_load_ms": 0,
+        "pitch_rank": 5,
+        "pitch_hook": "Site could not be reached during audit — verify manually before pitching.",
+    }
+    res = build_email(lead, sample_settings)
+    assert "technical foundation is in good order" not in res["body"].lower()
+    assert "could not complete a full mobile check" in res["body"].lower()
+    assert len(res["body"].split()) < 120
+    assert res["body"].strip().endswith(
+        "If this is not relevant, tell me and I will not follow up."
+    )
+

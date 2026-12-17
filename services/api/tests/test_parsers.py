@@ -187,3 +187,28 @@ def test_gmaps_extracts_place_url_and_parses_detail_pane():
     """
     assert parsers.parse_gmaps_detail(ad_detail_html) == ("", "Hidden")
 
+
+def test_extract_emails_filters_placeholder_and_platform_emails():
+    from bs4 import BeautifulSoup
+
+    html = """
+    <html><body>
+      <a href="mailto:user@domain.com">Placeholder Mailto</a>
+      <p>Contact form placeholder: name@myname.com, info@yourdomain.com, foo@sentry-next.wixpress.com</p>
+      <p>Real contact: hello@about-thyme.com</p>
+    </body></html>
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    email, _ = parsers._extract_emails_and_socials(soup, soup.get_text(separator=" "))
+    assert email == "hello@about-thyme.com"
+
+    only_placeholders_html = """
+    <html><body>
+      <a href="mailto:name@myname.com">Form</a>
+      <p>user@domain.com info@example.com</p>
+    </body></html>
+    """
+    soup2 = BeautifulSoup(only_placeholders_html, "html.parser")
+    email2, _ = parsers._extract_emails_and_socials(soup2, soup2.get_text(separator=" "))
+    assert email2 == ""
+
