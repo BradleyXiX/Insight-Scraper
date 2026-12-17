@@ -198,6 +198,15 @@ def normalize_whatsapp_phone(phone: str, region: str = "KE") -> str | None:
     if region_code in ("US", "CA") and len(digits) == 10:
         return f"1{digits}"
 
+    if region_code == "GB" and len(digits) == 11 and digits.startswith("07"):
+        return f"44{digits[1:]}"
+
+    if region_code == "AU" and len(digits) == 10 and digits.startswith("04"):
+        return f"61{digits[1:]}"
+
+    if region_code == "AE" and len(digits) == 10 and digits.startswith("05"):
+        return f"971{digits[1:]}"
+
     return digits if 10 <= len(digits) <= 15 else None
 
 
@@ -224,6 +233,8 @@ def build_whatsapp_pitch(lead: Any, settings: Any = None) -> dict[str, str | Non
         mobile_load_ms = int(mobile_load_ms)
     except (ValueError, TypeError):
         mobile_load_ms = 0
+
+    pitch_hook = str(_get_val(lead, "pitch_hook", "Pitch_Hook", "pitch", "Pitch") or "").strip()
 
     if rank == 1 and mobile_load_ms <= 0:
         rank = 5
@@ -252,10 +263,20 @@ def build_whatsapp_pitch(lead: Any, settings: Any = None) -> dict[str, str | Non
             "but didn't see a dedicated website. Are you looking to launch a site to capture more local search leads?"
         )
     else:  # rank == 5
-        body = (
-            f"{greeting} I reviewed {domain or 'your website'} and the technical setup looks solid. "
-            "Are you currently working on local search visibility to bring in more inbound inquiries?"
+        unreachable = (
+            "could not be reached" in pitch_hook.lower()
+            or (bool(website) and mobile_load_ms <= 0)
         )
+        if unreachable:
+            body = (
+                f"{greeting} I tried checking {domain or 'your website'} on mobile recently and couldn't complete a full check. "
+                "Are you currently looking at site speed or automated inquiry capture?"
+            )
+        else:
+            body = (
+                f"{greeting} I reviewed {domain or 'your website'} and the technical setup looks solid. "
+                "Are you currently working on local search visibility to bring in more inbound inquiries?"
+            )
 
     sender_name = str(_get_val(settings, "sender_name") or "").strip() if settings else ""
     message = f"{body}\n— {sender_name}" if sender_name else body

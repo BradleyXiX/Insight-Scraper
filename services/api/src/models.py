@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, String
+from sqlalchemy import Boolean, Column, DateTime, Float, Integer, String
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
@@ -74,5 +74,7 @@ class Lead(Base):
     mobile_load_ms = Column(Integer, default=0, nullable=True)
     pitch_hook = Column(String, nullable=True)
     pitch_rank = Column(Integer, nullable=True)
+    rating = Column(Float, nullable=True)
+    review_count = Column(Integer, default=0, nullable=True)
     region = Column(String, default="US", nullable=True)
     created_at = Column(DateTime, default=_utcnow)

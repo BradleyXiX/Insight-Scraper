@@ -34,6 +34,8 @@ LEAD_COLUMNS = (
     "region VARCHAR DEFAULT 'US'",
     "job_id VARCHAR(36)",
     "pitch_rank INTEGER",
+    "rating REAL",
+    "review_count INTEGER DEFAULT 0",
 )
 
 JOB_COLUMNS = (

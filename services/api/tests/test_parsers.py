@@ -224,3 +224,36 @@ def test_is_social_only_url_distinguishes_social_profiles_from_owned_websites():
     assert parsers.is_social_only_url("https://ecodeshpower.com/") is False
     assert parsers.is_social_only_url("") is False
 
+
+def test_gmaps_extracts_rating_and_review_count_from_aria_and_spans():
+    html = """
+    <div role="feed">
+      <div>
+        <div role="article" aria-label="About Thyme">
+          <div class="fontHeadlineSmall">About Thyme</div>
+          <span role="img" aria-label="4.5 stars 2,811 Reviews"></span>
+        </div>
+      </div>
+      <div>
+        <div role="article" aria-label="Span Cafe">
+          <div class="fontHeadlineSmall">Span Cafe</div>
+          <span class="MW4etd">4.8</span>
+          <span class="UY7F9">(367)</span>
+        </div>
+      </div>
+      <div>
+        <div role="article" aria-label="New Biz">
+          <div class="fontHeadlineSmall">New Biz</div>
+        </div>
+      </div>
+    </div>
+    """
+    leads = parsers.parse_gmaps(html, region="KE")
+    assert len(leads) == 3
+    assert leads[0]["Rating"] == 4.5
+    assert leads[0]["Review_Count"] == 2811
+    assert leads[1]["Rating"] == 4.8
+    assert leads[1]["Review_Count"] == 367
+    assert leads[2]["Rating"] is None
+    assert leads[2]["Review_Count"] == 0
+

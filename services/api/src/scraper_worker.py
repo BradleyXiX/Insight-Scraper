@@ -834,6 +834,8 @@ async def run_scraper(query: str, region: str = "US", source: str = "gmaps", lim
                 "Email/Socials": email_socials_str,
                 "Website": website,
                 "Region": region,
+                "Rating": cand.get("Rating"),
+                "Review_Count": int(cand.get("Review_Count", 0) or 0),
                 "Has_Chatbot_Widget": has_chatbot,
                 "Mobile_Load_Ms": mobile_load_ms,
                 "Mobile Load Time": f"{mobile_load_ms / 1000.0:.2f}s" if mobile_load_ms > 0 else "N/A",

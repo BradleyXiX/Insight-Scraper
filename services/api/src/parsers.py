@@ -184,6 +184,59 @@ def _sanitize_website_url(href: str) -> str:
     return cleaned
 
 
+def _extract_gmaps_rating_and_reviews(card: BeautifulSoup) -> tuple[float | None, int]:
+    """Extract star rating and review count from a Google Maps result card."""
+    rating: float | None = None
+    review_count = 0
+
+    for img in card.select('[role="img"][aria-label]'):
+        label = (img.get("aria-label") or "").strip()
+        if "star" not in label.lower():
+            continue
+        match = re.search(
+            r"(\d+(?:\.\d+)?)\s*stars?(?:\s+([\d,]+)\s*reviews?)?",
+            label,
+            re.IGNORECASE,
+        )
+        if match:
+            try:
+                parsed_rating = round(float(match.group(1)), 1)
+                if 0.0 < parsed_rating <= 5.0:
+                    rating = parsed_rating
+            except ValueError:
+                pass
+            if match.group(2):
+                try:
+                    parsed_reviews = int(match.group(2).replace(",", ""))
+                    if parsed_reviews >= 0:
+                        review_count = parsed_reviews
+                except ValueError:
+                    pass
+            break
+
+    if rating is None:
+        rating_el = card.select_one("span.MW4etd")
+        if rating_el:
+            try:
+                parsed_rating = round(float(rating_el.get_text(strip=True)), 1)
+                if 0.0 < parsed_rating <= 5.0:
+                    rating = parsed_rating
+            except ValueError:
+                pass
+
+    if review_count == 0:
+        reviews_el = card.select_one("span.UY7F9")
+        if reviews_el:
+            digits = re.sub(r"[^\d]", "", reviews_el.get_text(strip=True))
+            if digits:
+                try:
+                    review_count = max(0, int(digits))
+                except ValueError:
+                    pass
+
+    return rating, review_count
+
+
 def parse_gmaps(
     html: str, region: str = "US", limit: int | None = None
 ) -> list[dict]:
@@ -230,6 +283,7 @@ def parse_gmaps(
 
             card_text = card.get_text(separator=" ")
             phone = _extract_phone_from_soup(card, card_text)
+            rating, review_count = _extract_gmaps_rating_and_reviews(card)
 
             leads.append(
                 {
@@ -237,6 +291,8 @@ def parse_gmaps(
                     "Phone": phone,
                     "Website": website,
                     "Place_URL": place_url,
+                    "Rating": rating,
+                    "Review_Count": review_count,
                     "Email": "",
                     "Socials": [],
                     "Has_Chatbot_Widget": False,
